@@ -1,4 +1,4 @@
-name: Build QingcKeyboardLayers
+name: Build QingcBar
 
 on:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
       - name: Bump Package Version
         id: bump
         run: |
-          VERSION="8.5.0-${GITHUB_RUN_NUMBER}"
+          VERSION="9.0.0-${GITHUB_RUN_NUMBER}"
           echo "Using version: $VERSION"
           sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
           echo "package_version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -65,7 +65,6 @@ jobs:
         run: |
           echo "$THEOS/bin" >> "$GITHUB_PATH"
           export THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes
-          chmod +x layout/DEBIAN/postinst 2>/dev/null || true
           sh build.sh roothide
           echo "=== .deb files ==="
           find ./packages -name "*.deb" -type f
@@ -93,5 +92,5 @@ jobs:
         with:
           token: ${{ github.token }}
           tag_name: v${{ steps.bump.outputs.package_version }}
-          name: "键盘分层 v${{ steps.bump.outputs.package_version }}"
+          name: "键盘快捷栏 v${{ steps.bump.outputs.package_version }}"
           files: ./packages/*.deb
