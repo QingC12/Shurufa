@@ -1,8 +1,8 @@
 Package: com.qingc.wetypebare
 Name: 键盘常驻快捷栏
-Version: 9.0.0
+Version: 9.1.0
 Architecture: iphoneos-arm64e
-Description: 在微信键盘「候选栏」与「键区」之间常驻一条 44pt 快捷栏（复制 / 粘贴 / 剪贴板 / 翻译 / 切换键盘）。键区由 224 压到 180，键高 56→45，窗口高度不变，不改任何窗口级尺寸。
+Description: 长按「键盘」键可采样一次键盘视图树（用于定位底部地球/语音栏）。在微信键盘「候选栏」与「键区」之间常驻一条 44pt 快捷栏（复制 / 粘贴 / 剪贴板 / 翻译 / 切换键盘）。键区由 224 压到 180，键高 56→45，窗口高度不变，不改任何窗口级尺寸。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

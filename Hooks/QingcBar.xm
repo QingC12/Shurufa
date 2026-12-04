@@ -24,7 +24,7 @@
 #import <unistd.h>
 #import <math.h>
 
-#define QC_VERSION      @"9.0.0"
+#define QC_VERSION      @"9.1.0"
 #define QC_BAR_HEIGHT   44.0
 #define QC_LOG_MAX      32768
 
@@ -70,6 +70,32 @@ static void QingcLog(NSString *fmt, ...) {
     } @catch (__unused NSException *e) {
     }
     [fh closeFile];
+}
+
+
+#pragma mark - 结构采样
+
+// 长按「键盘」键时把整棵视图树打一次到日志，用来定位微信键盘底部那条
+// 地球 / 语音栏到底在哪个类、多高、在谁的坐标系里。
+static void QingcDumpView(UIView *view, int depth, NSMutableString *out, int *budget) {
+    if (!view || depth > 9 || *budget <= 0) {
+        return;
+    }
+    *budget -= 1;
+    NSMutableString *pad = [NSMutableString string];
+    for (int i = 0; i < depth; i++) {
+        [pad appendString:@"  "];
+    }
+    [out appendFormat:@"%@%@ (%.0f,%.0f,%.0f,%.0f) a=%.2f%@%@\n",
+     pad, NSStringFromClass([view class]),
+     view.frame.origin.x, view.frame.origin.y,
+     view.frame.size.width, view.frame.size.height,
+     view.alpha,
+     view.hidden ? @" HID" : @"",
+     view.clipsToBounds ? @" CLIP" : @""];
+    for (UIView *child in view.subviews) {
+        QingcDumpView(child, depth + 1, out, budget);
+    }
 }
 
 #pragma mark - 剪贴板历史
@@ -267,6 +293,7 @@ static void QingcRemember(NSString *text) {
 - (void)actionPaste;
 - (void)actionTranslate;
 - (void)actionNextKeyboard;
+- (void)handleLongPress:(UILongPressGestureRecognizer *)g;
 @end
 
 @implementation QingcBarView
@@ -296,6 +323,16 @@ static void QingcRemember(NSString *text) {
             [key addTarget:self
                     action:@selector(handleKey:)
           forControlEvents:UIControlEventTouchUpInside];
+            if (key.action == 5) {
+                // 长按「键盘」键：采一次结构，用来定位微信自己的地球 / 语音栏。
+                // cancelsTouchesInView=YES 保证长按触发后不会同时当成"切下一个"。
+                UILongPressGestureRecognizer *lp =
+                    [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                  action:@selector(handleLongPress:)];
+                lp.minimumPressDuration = 0.6;
+                lp.cancelsTouchesInView = YES;
+                [key addGestureRecognizer:lp];
+            }
             [self addSubview:key];
             [_keys addObject:key];
         }
@@ -450,6 +487,25 @@ static void QingcRemember(NSString *text) {
     QingcRemember(s);
     [self toast:@"已复制，去翻译 App 粘贴"];
     QingcLog(@"translate copy len=%lu", (unsigned long)s.length);
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) {
+        return;
+    }
+    UIViewController *vc = [self inputVC];
+    UIView *root = vc.view ?: self.window;
+    if (!root) {
+        [self toast:@"拿不到根视图"];
+        return;
+    }
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"=== TREE DUMP h=%.0f ===\n", root.bounds.size.height];
+    int budget = 260;
+    QingcDumpView(root, 0, out, &budget);
+    [out appendFormat:@"=== TREE DUMP END nodes=%d ===\n", 260 - budget];
+    QingcLog(@"%@", out);
+    [self toast:@"结构已采样"];
 }
 
 - (void)actionNextKeyboard {
