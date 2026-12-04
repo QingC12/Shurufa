@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Filter</key>
+    <dict>
+        <key>Bundles</key>
+        <array>
+            <string>com.tencent.wetype</string>
+            <string>com.tencent.wetype.wxkb_plugin</string>
+            <string>com.tencent.wetype.wxkbplugin</string>
+            <string>com.tencent.wetype.wxkb</string>
+            <string>com.tencent.wetype.Keyboard</string>
+            <string>com.tencent.wetype.keyboard</string>
+        </array>
+        <key>Executables</key>
+        <array>
+            <string>wxkb_plugin</string>
+            <string>wxkb</string>
+            <string>WeType</string>
+            <string>WeTypeKeyboard</string>
+        </array>
+    </dict>
+</dict>
+</plist>

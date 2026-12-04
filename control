@@ -1,0 +1,11 @@
+Package: com.axs.wetypebare
+Name: 微信键盘工具栏净化
+Version: 5.2.0
+Architecture: iphoneos-arm64
+Description: 移除微信输入法键盘顶部工具栏，使键盘布局更接近系统输入法
+Maintainer: Axs
+Author: Axs
+Section: Axs-Tweaks
+Depends: firmware (>= 17.0), mobilesubstrate
+Icon: https://axs66.github.io/pro/icon/wetypebare.png
+Sileodepiction: https://axs66.github.io/pro/sileodepiction/wetypebare/js.json

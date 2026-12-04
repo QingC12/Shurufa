@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "WeTypeBare",
+  "id": "wetypebare",
+  "display_name": "微信键盘工具栏净化",
+  "class_prefix": "AxsWeTypeBare",
+  "symbol_prefix": "axs_wetypebare",
+  "package": "com.axs.wetypebare",
+  "bundle": "com.tencent.wetype",
+  "sdk_version": "16.5",
+  "minimum_ios": "17.0",
+  "preferences": false,
+  "slider": false,
+  "github_actions": true
+}
