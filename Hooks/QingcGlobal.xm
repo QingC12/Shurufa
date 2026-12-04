@@ -21,7 +21,7 @@
 #import <unistd.h>
 #import <math.h>
 
-#define QC_VERSION      @"0.1.1"
+#define QC_VERSION      @"0.1.2"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
@@ -55,8 +55,56 @@ static BOOL QingcAppendProbe(NSString *path) {
     return ok;
 }
 
+#pragma mark - 偏好域落盘
+
+// 走 cfprefsd：它是有权限的独立进程，SpringBoard 只需要有 XPC 权限。
+// 这条路绕开本进程沙盒，是目前唯一确定能把数据带出 SpringBoard 的通道。
+// 文件那条路全军覆没时，这里是最后一根绳子。
+static void QingcPrefSetNow(NSString *key, NSString *val) {
+    if (!key.length || !val) {
+        return;
+    }
+    @try {
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                                 (__bridge CFStringRef)val,
+                                 CFSTR("com.qingc.globalbar"));
+        CFPreferencesAppSynchronize(CFSTR("com.qingc.globalbar"));
+    } @catch (__unused NSException *e) {
+    }
+}
+
+#define QC_TAIL_MAX (24 * 1024)
+static NSMutableString *gTail = nil;
+static CFAbsoluteTime sLastFlush = 0.0;
+
+static void QingcTailFlush(void) {
+    if (!gTail) {
+        return;
+    }
+    QingcPrefSetNow(@"logTail", gTail);
+}
+
+static void QingcTailAppend(NSString *s) {
+    if (!s.length) {
+        return;
+    }
+    if (!gTail) {
+        gTail = [NSMutableString string];
+    }
+    [gTail appendString:s];
+    if (gTail.length > QC_TAIL_MAX) {
+        [gTail deleteCharactersInRange:NSMakeRange(0, gTail.length - QC_TAIL_MAX)];
+    }
+    // 节流：一次 scan 可能输出几百行，每行都 sync 会拖慢 SpringBoard。
+    // 0.4 秒一次，加上每个 scan 结尾强制 flush，正常操作不会丢内容。
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - sLastFlush > 0.4) {
+        sLastFlush = now;
+        QingcTailFlush();
+    }
+}
+
 // 候选顺序 = 从「最可能在沙盒白名单里、又最容易被 Filza 找到」开始往下退。
-// 前三项是 SpringBoard 自己的缓存 / 偏好目录，越狱环境下这几处几乎必可写。
 static NSString *QingcLogPath(void) {
     static NSString *cached = nil;
     if (cached) {
@@ -68,8 +116,8 @@ static NSString *QingcLogPath(void) {
             @"/var/mobile/Library/Caches/com.apple.springboard/qingc_global.log",
             @"/var/mobile/Library/Preferences/qingc_global.log",
             @"/var/mobile/Library/Logs/qingc_global.log",
-            @"/var/mobile/Documents/qingc_global.log",
-            @"/private/var/log/qingc_global.log",
+            @"/var/mobile/tmp/qingc_global.log",
+            @"/var/jb/tmp/qingc_global.log",
             @"/var/tmp/qingc_global.log",
         ]];
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"qingc_global.log"];
@@ -77,22 +125,22 @@ static NSString *QingcLogPath(void) {
         [cands addObject:tmp];
     }
 
+    // 每个候选的成败都记下来，写进 logTail —— 用户在 plist 里能直接看到
+    // 是"全被沙盒拒了"还是"某一个能用"。
+    NSMutableString *report = [NSMutableString string];
     for (NSString *p in cands) {
-        if (QingcAppendProbe(p)) {
+        BOOL ok = QingcAppendProbe(p);
+        [report appendFormat:@"PROBE %@ %@\n", ok ? @"OK  " : @"FAIL", p];
+        if (ok && !cached) {
             cached = p;
-            // 路径本身写进偏好域，用户在 Filza 里看
-            // /var/mobile/Library/Preferences/com.qingc.globalbar.plist 的 logPath 就知道写哪了
-            @try {
-                CFPreferencesSetAppValue(CFSTR("logPath"),
-                                         (__bridge CFStringRef)p,
-                                         CFSTR("com.qingc.globalbar"));
-                CFPreferencesAppSynchronize(CFSTR("com.qingc.globalbar"));
-            } @catch (__unused NSException *e) {
-            }
-            return cached;
         }
     }
-    cached = tmp.length ? tmp : @"/dev/null";
+    if (!cached) {
+        cached = tmp.length ? tmp : @"/dev/null";
+    }
+    [report appendFormat:@"LOG PATH = %@\n", cached];
+    QingcTailAppend(report);
+    QingcPrefSetNow(@"logPath", cached);
     return cached;
 }
 
@@ -101,6 +149,11 @@ static void QingcLog(NSString *fmt, ...) {
     va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
+
+    NSString *line = [msg stringByAppendingString:@"\n"];
+
+    // 先落偏好域：这条路不依赖文件权限，绝不能因为文件写失败把内容丢掉
+    QingcTailAppend(line);
 
     @try {
         NSString *path = QingcLogPath();
@@ -113,7 +166,6 @@ static void QingcLog(NSString *fmt, ...) {
             [fm removeItemAtPath:path error:nil];
             attr = nil;
         }
-        NSString *line = [msg stringByAppendingString:@"\n"];
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
         if (!attr) {
             [data writeToFile:path atomically:YES];
@@ -301,6 +353,7 @@ static void QingcScan(int round) {
 
         [out appendString:@"=== SCAN END ===\n"];
         QingcLog(@"%@", out);
+        QingcTailFlush();
     } @catch (NSException *e) {
         QingcLog(@"scan r%d exception: %@", round, e.reason);
     }
@@ -321,7 +374,17 @@ static void QingcScheduleScan(int round) {
 
 __attribute__((constructor))
 static void QingcInit(void) {
+    // 心跳：整条链路里最先执行、且不碰文件系统的一句话。
+    // 用户看 /var/mobile/Library/Preferences/com.qingc.globalbar.plist
+    // 有没有 loaded 这个 key，就能判定 dylib 到底加载了没有：
+    //   有 loaded  → 加载了，问题在落盘通道，看 logPath / logTail
+    //   没有 plist → 根本没加载，问题在 filter，跟沙盒无关
+    QingcPrefSetNow(@"loaded",
+                    [NSString stringWithFormat:@"ver=%@ pid=%d t=%.0f",
+                     QC_VERSION, getpid(), CFAbsoluteTimeGetCurrent()]);
+
     if (QingcDisabled()) {
+        QingcPrefSetNow(@"disabled", @"1");
         return;
     }
     QingcLog(@"\n=== QingcGlobal %@ loaded pid=%d bundle=%@ ===",
