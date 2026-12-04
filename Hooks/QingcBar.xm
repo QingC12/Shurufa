@@ -24,7 +24,7 @@
 #import <unistd.h>
 #import <math.h>
 
-#define QC_VERSION      @"9.1.0"
+#define QC_VERSION      @"9.2.0"
 #define QC_BAR_HEIGHT   44.0
 #define QC_LOG_MAX      32768
 
@@ -562,6 +562,49 @@ static void QingcRemember(NSString *text) {
 
 @end
 
+
+#pragma mark - 高度机制取证
+
+// 微信键盘支持用户自行调节键盘高度（设置里那一条），说明它内部一定有
+// self-sizing 通道。这一版只读不写：把 allowsSelfSizing / preferredContentSize /
+// 输入视图高度 / 窗口高度 / WBMainInputView 的约束全部打出来，确认它到底走哪条路。
+static void QingcDumpHeightMechanism(UIView *v) {
+    if (!v) {
+        return;
+    }
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"=== HEIGHT MECHANISM %@ h=%.1f ===\n",
+     NSStringFromClass([v class]), v.bounds.size.height];
+    UIView *p = v.superview;
+    [out appendFormat:@"  super=%@ h=%.1f\n",
+     p ? NSStringFromClass([p class]) : @"-", p ? p.bounds.size.height : 0.0];
+    int n = 0;
+    for (NSLayoutConstraint *c in v.constraints) {
+        [out appendFormat:@"  [self] id=%@ first=%@ attr=%ld rel=%ld second=%@ attr=%ld c=%.1f p=%.0f\n",
+         c.identifier ?: @"-",
+         c.firstItem ? NSStringFromClass([c.firstItem class]) : @"-", (long)c.firstAttribute,
+         (long)c.relation,
+         c.secondItem ? NSStringFromClass([c.secondItem class]) : @"-", (long)c.secondAttribute,
+         c.constant, c.priority];
+        if (++n > 32) break;
+    }
+    if (p) {
+        for (NSLayoutConstraint *c in p.constraints) {
+            if (c.firstItem == v || c.secondItem == v) {
+                [out appendFormat:@"  [super] id=%@ first=%@ attr=%ld rel=%ld second=%@ attr=%ld c=%.1f p=%.0f\n",
+                 c.identifier ?: @"-",
+                 c.firstItem ? NSStringFromClass([c.firstItem class]) : @"-", (long)c.firstAttribute,
+                 (long)c.relation,
+                 c.secondItem ? NSStringFromClass([c.secondItem class]) : @"-", (long)c.secondAttribute,
+                 c.constant, c.priority];
+                if (++n > 64) break;
+            }
+        }
+    }
+    [out appendFormat:@"=== END n=%d ===\n", n];
+    QingcLog(@"%@", out);
+}
+
 #pragma mark - 微信类前向声明
 
 @interface WBMainInputView : UIView
@@ -633,6 +676,7 @@ static void QingcApplyLayout(UIView *host) {
         objc_setAssociatedObject(host, kQCBarKey, bar, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [host addSubview:bar];
         QingcLog(@"bar mounted host=%@ W=%.0f H=%.0f top=%.0f", NSStringFromClass([host class]), W, H, top);
+        QingcDumpHeightMechanism(host);
     }
 
     CGRect barFrame = CGRectMake(0.0, top, W, QC_BAR_HEIGHT);
@@ -669,6 +713,43 @@ static void QingcApplyLayout(UIView *host) {
         }
     }
 }
+
+%hook UIInputViewController
+
+- (void)viewDidLoad {
+    %orig;
+    static BOOL once = NO;
+    if (once) {
+        return;
+    }
+    once = YES;
+    UIView *iv = self.inputView;
+    QingcLog(@"IVC load inputView=%@ allowSelfSizing=%d preferred=%.1f ivH=%.1f",
+             iv ? NSStringFromClass([iv class]) : @"-",
+             iv ? (int)iv.allowsSelfSizing : -1,
+             self.preferredContentSize.height,
+             iv ? iv.bounds.size.height : 0.0);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    static CFAbsoluteTime last = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - last < 1.5) {
+        return;
+    }
+    last = now;
+    UIView *iv = self.inputView;
+    UIView *win = self.view.window;
+    QingcLog(@"IVC layout self=%.1f iv=%.1f allowSS=%d preferred=%.1f win=%.1f",
+             self.view.bounds.size.height,
+             iv ? iv.bounds.size.height : 0.0,
+             iv ? (int)iv.allowsSelfSizing : -1,
+             self.preferredContentSize.height,
+             win ? win.bounds.size.height : 0.0);
+}
+
+%end
 
 %hook WBMainInputView
 
