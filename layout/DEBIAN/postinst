@@ -5,14 +5,14 @@
 # 预置内容：
 #   1) 偏好域 plist（含 installed）—— 有它才能把「没 injected」和「文件没创建」分开
 #   2) 8 个日志文件（4 个变体 × 2 处），权限 0666，属主 mobile
-#   3) 4 个标记文件（qingc_A/B/C/D.txt），**预先建成空文件**，权限 0666
+#   3) 4 个标记文件（qingc_A/B/D/E.txt），**预先建成空文件**，权限 0666
 #      —— 于是「标记文件有内容」只可能是插件自己写的；
 #         「标记文件 0 字节」只可能是插件没跑，不可能是创建失败
 #   4) postinst 自己的标记 qingc_postinst.txt —— 跟插件零关系，证明包装进来了
 #
 # 注意：权限放开不等于沙盒放行。插件内部仍然会真写一次来判定（probe 行）。
 
-VERSION="0.1.5"
+VERSION="0.1.6"
 PREFS=/var/mobile/Library/Preferences
 mkdir -p "$PREFS" 2>/dev/null
 
@@ -45,7 +45,7 @@ chmod 666 "$PLIST" 2>/dev/null
 chown mobile:mobile "$PLIST" 2>/dev/null
 
 # --- 判据 1/2 的落点：日志 + 空标记 ---
-for t in A B C D; do
+for t in A B D E; do
     for f in "/var/jb/tmp/qingc_global_$t.log" \
              "$PREFS/qingc_global_$t.log" \
              "/var/jb/tmp/qingc_$t.txt" \

@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.1.5
+Version: 0.1.6
 Architecture: iphoneos-arm64e
-Description: 阶段 0 · 注入判据探针。一次安装同时验四种过滤器写法（A=Executables / B=Bundles / C=两者 / D=设置App对照），每份只写自己的标记文件与偏好域键。用来定位「dylib 到底有没有被注入进 SpringBoard」，不画界面、不改布局。
+Description: 注入判据探针 0.1.6。四份探针各画一条屏幕横幅（A红/B橙/设置App绿/微信App蓝），只要 dylib 被执行横幅就出现，不依赖任何文件写入权限；同时仍写标记文件与偏好域作对照。用于区分「没被注入」与「注入了但写不进」。不 hook、不改布局。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

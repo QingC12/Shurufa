@@ -1,31 +1,31 @@
 //
-//  QingcProbe.xm  ·  全局键盘栏 · 注入判据探针 0.1.5
+//  QingcProbe.xm  ·  全局键盘栏 · 注入判据探针 0.1.6
 //
-//  为什么有这个文件：
-//  0.1.4 在真机上表现出「postinst 标记在、plist 只有 installed、日志 0 字节」，
-//  两条独立通道（cfprefsd + 11 个文件路径）全部哑掉 —— 这说明 dylib 根本
-//  没有被注入进 SpringBoard，而不是写日志的方法有问题。
+//  为什么换载体：
+//  0.1.5 的 A/B/C/D 四个标记文件全是 0KB，而用户装的其他插件都正常。
+//  但「写文件」本身就是可能被沙盒拦住的那一环，所以四个 0KB 分不清两件事：
+//    ① dylib 没被注入（代码一行没跑）
+//    ② dylib 被注入了，但文件 / cfprefsd 两条写入通道都被拒
+//  这一版加了一条**零文件系统依赖**的通道：直接在屏幕上画一条横幅。
+//  只要 dylib 被执行，横幅就会出现——不需要任何权限，眼睛就能验证。
 //
-//  于是把「注入」这一层单独拿出来做成 A/B/C/D 四份探针，一次安装同时验四种过滤器：
-//    A  { Executables: SpringBoard }                        → 只认可执行文件名
-//    B  { Bundles: com.apple.springboard / SpringBoard }    → 只认 bundle id（两种大小写）
-//    C  { Bundles + Executables }                           → 0.1.4 用的原形式（对照）
-//    D  { Bundles: com.apple.Preferences, Executables: Preferences }
-//                                                           → 注入引擎对照组
+//  四份探针（一次安装同时验）：
+//    A  { Executables: SpringBoard }            → 红条
+//    B  { Bundles: com.apple.springboard }      → 橙条
+//    D  { Bundles: com.apple.Preferences }      → 绿条（设置 App，注入引擎对照）
+//    E  { Bundles: com.tencent.xin }            → 蓝条（微信 App，注入引擎对照）
 //
-//  D 是刻意设计的：它注入的是「设置」App，不是 SpringBoard。
-//  App 每次启动都是新进程，所以 **D 不需要 Respring 就能被注入**。
-//  于是判据变成：
-//    D 出现 + A/B/C 不出现 → 注入引擎好的，问题只在 SpringBoard 的过滤器写法
-//    D 也不出现            → ElleKit 没在这个越狱环境里接管注入，跟过滤器无关
-//    A 或 B 出现           → 直接按出现的那个写法定版
+//  D / E 是刻意设计的对照：它们是普通 App，启动即新进程，**不需要 Respring**。
+//  所以判据是：
+//    D 或 E 出现横幅、A/B 没有 → 我们的包能注入 App，只是注入不进 SpringBoard
+//    四条横幅全都没有          → 我们的包压根没被注入引擎接管（跟过滤器无关）
+//    A 或 B 出现横幅           → SpringBoard 注入是通的，可以直接进阶段 1
 //
-//  每份探针只做一件事：写自己的标记文件（带 pid / bundle / 进程名 / 时间戳 / 环境），
-//  再把偏好域里自己的键写一遍。A 额外做完整的键盘窗口扫描。
+//  横幅：屏幕顶部 26pt 高的色条，不可触摸（userInteractionEnabled = NO），
+//  不抢 key window（只 hidden = NO，不 makeKeyAndVisible），不 hook 任何方法。
 //
-//  标记文件：/var/jb/tmp/qingc_A.txt（B/C/D 同构）
-//  偏好域键：com.qingc.globalbar 的 loadedA / loadedB / loadedC / loadedD
-//  逃生阀  ：/var/mobile/qingc_global.off 存在即完全不做事
+//  兜底标记文件仍然写：/var/jb/tmp/qingc_A.txt（B/D/E 同构）
+//  逃生阀：/var/mobile/qingc_global.off 存在即完全不做事
 //
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -33,7 +33,7 @@
 #import <unistd.h>
 #import <sys/stat.h>
 
-#define QC_VERSION      @"0.1.5"
+#define QC_VERSION      @"0.1.6"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
@@ -45,21 +45,32 @@
 #define QC_TAG      @"B"
 #define QC_MARK     @"/var/jb/tmp/qingc_B.txt"
 #define QC_FULL     0
+#define QC_R 1.0
+#define QC_G 0.55
+#define QC_B 0.0
 #elif QC_VARIANT == 3
-#define QC_TAG      @"C"
-#define QC_MARK     @"/var/jb/tmp/qingc_C.txt"
-#define QC_FULL     0
-#elif QC_VARIANT == 4
 #define QC_TAG      @"D"
 #define QC_MARK     @"/var/jb/tmp/qingc_D.txt"
 #define QC_FULL     0
+#define QC_R 0.10
+#define QC_G 0.65
+#define QC_B 0.30
+#elif QC_VARIANT == 4
+#define QC_TAG      @"E"
+#define QC_MARK     @"/var/jb/tmp/qingc_E.txt"
+#define QC_FULL     0
+#define QC_R 0.15
+#define QC_G 0.45
+#define QC_B 0.95
 #else
 #define QC_TAG      @"A"
 #define QC_MARK     @"/var/jb/tmp/qingc_A.txt"
 #define QC_FULL     1
+#define QC_R 0.90
+#define QC_G 0.15
+#define QC_B 0.15
 #endif
 
-// 同一个偏好域里按变体分键，避免四份探针互相覆盖
 static NSString *QCKey(NSString *base) {
     return [base stringByAppendingString:QC_TAG];
 }
@@ -76,9 +87,14 @@ static NSString *QingcEnvLine(void) {
             (int)[fm fileExistsAtPath:@"/var/jb/tmp"]];
 }
 
+static NSString *QingcWho(void) {
+    return [NSString stringWithFormat:@"bundle=%@ exec=%@",
+            [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
+            [[NSProcessInfo processInfo] processName] ?: @"nil"];
+}
+
 #pragma mark - 偏好域
 
-// 走 cfprefsd：它是有权限的独立进程，本进程只需要有 XPC 权限。
 static void QingcPrefSetNow(NSString *key, NSString *val) {
     if (!key.length || !val) {
         return;
@@ -123,7 +139,6 @@ static void QingcTailAppend(NSString *s) {
 
 #pragma mark - 文件通道
 
-// 真实 append 一次才算数：isWritableFileAtPath 只看 POSIX 权限，看不到沙盒 profile。
 static BOOL QingcAppendProbe(NSString *path) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [path stringByDeletingLastPathComponent];
@@ -182,7 +197,7 @@ static void QingcResolvePaths(void) {
     gPaths = [NSMutableArray array];
 
     NSMutableString *report = [NSMutableString string];
-    [report appendFormat:@"ENV %@\n", QingcEnvLine()];
+    [report appendFormat:@"ENV %@ %@\n", QingcEnvLine(), QingcWho()];
     for (NSString *p in QingcCandidates()) {
         BOOL ok = QingcAppendProbe(p);
         [report appendFormat:@"PROBE %@ %@\n", ok ? @"OK  " : @"FAIL", p];
@@ -245,17 +260,12 @@ static void QingcLog(NSString *fmt, ...) {
 
 #pragma mark - 标记文件
 
-// 构造函数第一句就调它。写三个位置：/var/jb/tmp 主位、Documents 副本、进程 tmp。
-// 只要有一处写得进去，用户就能看见；一处都写不进时偏好域还有一份。
 static void QingcMark(void) {
     NSString *name = QC_MARK.lastPathComponent;
     NSString *line = [NSString stringWithFormat:
-                      @"variant=%@ ver=%@ pid=%d bundle=%@ exec=%@ ts=%.0f %@\n",
-                      QC_TAG, QC_VERSION, getpid(),
-                      [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
-                      [[NSProcessInfo processInfo] processName] ?: @"nil",
-                      CFAbsoluteTimeGetCurrent(),
-                      QingcEnvLine()];
+                      @"variant=%@ ver=%@ pid=%d %@ ts=%.0f %@\n",
+                      QC_TAG, QC_VERSION, getpid(), QingcWho(),
+                      CFAbsoluteTimeGetCurrent(), QingcEnvLine()];
     NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObject:QC_MARK];
     [paths addObject:[@"/var/mobile/Documents/" stringByAppendingString:name]];
     NSString *tmp = NSTemporaryDirectory();
@@ -291,6 +301,94 @@ static void QingcMark(void) {
         [report appendFormat:@"MARK %@ %@\n", ok ? @"OK  " : @"FAIL", p];
     }
     QingcPrefSetNow(QCKey(@"mark"), [report stringByAppendingString:line]);
+}
+
+#pragma mark - 可见横幅（零权限通道）
+
+// 这一条是本版的核心：不写文件、不碰偏好域，只在屏幕上画一条色条。
+// 能不能画出来，只取决于「dylib 的构造函数有没有被执行」。
+static UIWindow *gBadge = nil;
+
+static void QingcBadgeNow(void) {
+    @try {
+        if (gBadge) {
+            gBadge.hidden = NO;
+            return;
+        }
+        id app = (id)[UIApplication sharedApplication];
+        if (!app) {
+            return;
+        }
+        id scene = nil;
+        if ([app respondsToSelector:@selector(connectedScenes)]) {
+            id scenes = [app connectedScenes];
+            for (id s in (id)scenes) {
+                if (![s isKindOfClass:NSClassFromString(@"UIWindowScene")]) {
+                    continue;
+                }
+                if (!scene) {
+                    scene = s;
+                }
+                if ([s respondsToSelector:@selector(activationState)] &&
+                    [s activationState] == 0) {   // UISceneActivationStateForegroundActive
+                    scene = s;
+                    break;
+                }
+            }
+        }
+        if (!scene && [app respondsToSelector:@selector(windows)]) {
+            for (id w in (id)[app windows]) {
+                if ([w isKindOfClass:[UIWindow class]] && ((UIWindow *)w).windowScene) {
+                    scene = ((UIWindow *)w).windowScene;
+                    break;
+                }
+            }
+        }
+        if (!scene) {
+            return;
+        }
+
+        CGRect bounds = [scene respondsToSelector:@selector(coordinateSpace)]
+                        ? [((id)scene) coordinateSpace].bounds
+                        : [UIScreen mainScreen].bounds;
+        UIColor *color = [UIColor colorWithRed:QC_R green:QC_G blue:QC_B alpha:0.92];
+
+        gBadge = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, bounds.size.width, 26)];
+        gBadge.windowScene = (UIWindowScene *)scene;
+        gBadge.windowLevel = UIWindowLevelStatusBar + 1;
+        gBadge.backgroundColor = color;
+        gBadge.userInteractionEnabled = NO;   // 触摸穿透，不挡任何操作
+        gBadge.rootViewController = [[UIViewController alloc] init];
+        gBadge.rootViewController.view.backgroundColor = color;
+        gBadge.rootViewController.view.userInteractionEnabled = NO;
+
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, bounds.size.width, 26)];
+        label.text = [NSString stringWithFormat:@"  QINGC %@ · %@ · %@",
+                      QC_TAG, QC_VERSION,
+                      [[NSProcessInfo processInfo] processName] ?: @"?"];
+        label.textColor = [UIColor whiteColor];
+        label.backgroundColor = [UIColor clearColor];
+        label.font = [UIFont boldSystemFontOfSize:12.5];
+        [gBadge.rootViewController.view addSubview:label];
+
+        // 只 hidden = NO，不 makeKeyAndVisible：绝不去抢 SpringBoard 的 key window
+        gBadge.hidden = NO;
+
+        QingcLog(@"badge shown variant=%@ scene=%@ W=%.0f",
+                 QC_TAG, NSStringFromClass([(id)scene class]), bounds.size.width);
+    } @catch (NSException *e) {
+        QingcLog(@"badge exception: %@", e.reason);
+    }
+}
+
+static void QingcBadge(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            QingcBadgeNow();
+        });
+        return;
+    }
+    QingcBadgeNow();
 }
 
 #pragma mark - 逃生阀
@@ -358,9 +456,6 @@ static void QingcClassCensus(void) {
 static NSArray<UIWindow *> *QingcAllWindows(void) {
     NSMutableArray<UIWindow *> *out = [NSMutableArray array];
     @try {
-        // 全程走 id + respondsToSelector：connectedScenes 是 iOS 13+、
-        // UIApplication.windows 在 iOS 15 被标记废弃，直接按类型调会被 -Werror 挡掉。
-        // 走 id 既不触发 availability 检查，也不触发 deprecation 检查，且是运行时判定。
         id app = (id)[UIApplication sharedApplication];
         if (!app) {
             return out;
@@ -463,29 +558,16 @@ static void QingcScan(int round) {
     }
 }
 
-static void QingcScheduleScan(int round) {
-    if (round > 12 || QingcDisabled()) {
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        QingcScan(round);
-        QingcScheduleScan(round + 1);
-    });
-}
-
 #pragma mark - 入口
 
 __attribute__((constructor))
 static void QingcInit(void) {
-    // 第一句：写标记文件。这一句能不能落地，就是「注入成功」本身。
+    // 第一句：写标记文件（可能被沙盒拒，所以它不是唯一证据）
     QingcMark();
 
     QingcPrefSetNow(QCKey(@"loaded"),
-                    [NSString stringWithFormat:@"variant=%@ ver=%@ pid=%d bundle=%@ exec=%@",
-                     QC_TAG, QC_VERSION, getpid(),
-                     [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
-                     [[NSProcessInfo processInfo] processName] ?: @"nil"]);
+                    [NSString stringWithFormat:@"variant=%@ ver=%@ pid=%d %@",
+                     QC_TAG, QC_VERSION, getpid(), QingcWho()]);
 
     if (QingcDisabled()) {
         QingcPrefSetNow(QCKey(@"disabled"), @"1");
@@ -493,11 +575,22 @@ static void QingcInit(void) {
         return;
     }
 
-    QingcLog(@"\n=== QingcProbe %@ variant=%@ loaded pid=%d bundle=%@ exec=%@ ===",
-             QC_VERSION, QC_TAG, getpid(),
-             [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
-             [[NSProcessInfo processInfo] processName] ?: @"nil");
+    QingcLog(@"\n=== QingcProbe %@ variant=%@ loaded pid=%d %@ ===",
+             QC_VERSION, QC_TAG, getpid(), QingcWho());
     QingcLog(@"env = %@", QingcEnvLine());
+
+    // 立刻排一次横幅（1.5s 后，等 App / SpringBoard 的首帧场景就绪），
+    // 之后每 4 秒补一次，共 6 次 —— 只补不删，保证用户能看见。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QingcBadge();
+        for (int i = 1; i <= 6; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 4.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                QingcBadge();
+            });
+        }
+    });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -507,9 +600,14 @@ static void QingcInit(void) {
         QingcClassCensus();
         QingcScan(0);
 #if QC_FULL
-        // 只有 A（Executables 形式）跑满 12 轮 + 键盘通知，其余变体只扫一次，
-        // 免得在设置 App 里留一堆无用代码。
-        QingcScheduleScan(1);
+        // 只有 A 跑满 12 轮 + 键盘通知，其余变体只扫一次
+        for (int i = 1; i <= 12; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(i * 2.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                QingcScan(i);
+            });
+        }
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSArray<NSString *> *notes = @[
             @"UIKeyboardWillShowNotification",
