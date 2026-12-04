@@ -174,12 +174,25 @@ static BOOL sHasMoved = NO;
 static CFAbsoluteTime sLastBarSignal = 0.0;
 
 static void qingc_scan(void) {
-    NSDictionary *state = qingc_stateRead();
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+
+    // 顺序很重要：先把「键盘在不在屏上」判掉，再读状态文件。
+    // 现在这个包对全机 App 生效，每 0.12 秒去扫一遍 PluginKitPlugin 容器目录
+    // 会给每个 App 增加无谓的磁盘操作，键盘不在屏上时必须立刻返回。
+    NSArray<UIWindow *> *windows = qingc_allWindows();
+    if (!qingc_adoptHostedWindow(windows)) {
+        if (now - sLastLog > 5.0) {
+            sLastLog = now;
+            qingc_logLine(sHostLogTag, @"HOST keyboard not on screen (windows=%lu)",
+                          (unsigned long)windows.count);
+        }
+        return;
+    }
 
     // 键盘侧的状态文件只能落在它自己的沙盒里，宿主侧未必读得到。
     // 读不到也必须继续：候选栏那一行在微信上是固定 56pt，用默认值先摆正，
-    // 等状态通了再换成真实值。只有键盘完全不在屏上时才停手。
+    // 等状态通了再换成真实值。
+    NSDictionary *state = qingc_stateRead();
     BOOL haveState = NO;
     CGFloat barHeight = 56.0;          // 微信工具栏 / 候选栏整行高度
     BOOL candidateVisible = NO;
@@ -202,16 +215,6 @@ static void qingc_scan(void) {
                 screenWidth = width;
             }
         }
-    }
-
-    NSArray<UIWindow *> *windows = qingc_allWindows();
-    if (!qingc_adoptHostedWindow(windows)) {
-        if (now - sLastLog > 2.0) {
-            sLastLog = now;
-            qingc_logLine(sHostLogTag, @"HOST keyboard not on screen (windows=%lu state=%d)",
-                          (unsigned long)windows.count, haveState ? 1 : 0);
-        }
-        return;
     }
 
     UIWindow *best = nil;
@@ -281,16 +284,8 @@ static void qingc_scan(void) {
         [report appendFormat:@"\n    BAR FOUND %@ frame=%@ -> target y=%.0f (%@) covers=%.0fpt",
          NSStringFromClass([best class]), NSStringFromCGRect(best.frame),
          targetY, gapOpen ? @"inside gap" : @"above keyboard", barHeight];
-        qingc_probeSet(@"barFound",
-            [NSString stringWithFormat:@"proc=%@ class=%@ from=%.0f to=%.0f kb=%.0f bar=%.0f",
-             [[NSProcessInfo processInfo] processName],
-             NSStringFromClass([best class]),
-             CGRectGetMinY(best.frame), targetY, sKbTop, barHeight]);
     } else {
         [report appendString:@"\n    BAR not found in this process"];
-        qingc_probeSet(@"barMissing",
-            [NSString stringWithFormat:@"proc=%@ kb=%.0f windows=%lu",
-             [[NSProcessInfo processInfo] processName], sKbTop, (unsigned long)windows.count]);
     }
 
     BOOL autoPlace = qingc_prefBool(@"autoPlace", YES);
@@ -327,20 +322,25 @@ static void qingc_scan(void) {
 
 %ctor {
     @autoreleasepool {
+        // 这个包不带 Filter，会被注入到全机所有进程。第一件事必须是最便宜的
+        // 路径判断：不是 .app 就直接走人，一个字节都不写盘、不建目录。
+        // （appex / XPC / 守护进程的 bundlePath 都不是 .app 结尾。）
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath] ?: @"";
+        if (![bundlePath hasSuffix:@".app"]) {
+            return;
+        }
+        if (!NSClassFromString(@"UIApplication") || !NSClassFromString(@"UIWindow")) {
+            return;
+        }
+
         NSString *processName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+        sHostLogTag = [NSString stringWithFormat:@"QingcHostBar-%@", processName];
 
-        // index 日志：每个被注入的进程都追加一行，永不清空。
-        // 只要这个文件里出现任意一行，就证明 plist 的 filter 生效、dylib 真的加载了。
+        // index 日志：每个被注入的 App 都追加一行，永不清空。
         qingc_logLine(@"QingcHostBar.index",
-            @"INJECTED pid=%d proc=%@ bundle=%@ root=%@",
-            getpid(), processName, bundleID, qingc_statePath());
-
-        // 探针：写系统偏好域，用户在 Filza 里打开
-        // /var/mobile/Library/Preferences/com.qingc.hostprobe.plist 就能看到
-        // 哪些进程被注入，不必去翻每个 App 容器的 UUID 目录。
-        qingc_probeSet([NSString stringWithFormat:@"injected-%@", processName],
-                       [NSString stringWithFormat:@"pid=%d bundle=%@", getpid(), bundleID]);
+            @"INJECTED pid=%d proc=%@ bundle=%@ path=%@ root=%@",
+            getpid(), processName, bundleID, bundlePath, qingc_statePath());
 
         // 宿主侧被注入这件事，键盘侧看不到它的日志（沙盒只允许写自己容器），
         // 所以用 Darwin 通知把「我活着」送回键盘进程，写进键盘那份日志里。
@@ -352,18 +352,6 @@ static void qingc_scan(void) {
         qingc_notifyObserve(kQingcNotifyKbHidden, ^{
             sKbExpanded = NO;
         });
-
-        sHostLogTag = [NSString stringWithFormat:@"QingcHostBar-%@", processName];
-
-        // 只做一件事，绝不能拖慢任何进程：判定不是常规 App 宿主就直接返回。
-        if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]) {
-            qingc_logLine(sHostLogTag, @"skip: appex process");
-            return;
-        }
-        if (!NSClassFromString(@"UIApplication") || !NSClassFromString(@"UIWindow")) {
-            qingc_logLine(sHostLogTag, @"skip: no UIKit app host");
-            return;
-        }
 
         qingc_logLine(sHostLogTag, @"=== host pid=%d proc=%@ bundle=%@ state=%@ ===",
                       getpid(), processName, bundleID, qingc_statePath());
