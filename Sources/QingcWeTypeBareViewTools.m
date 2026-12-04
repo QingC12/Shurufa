@@ -216,6 +216,13 @@ static CGFloat sInputBase = 0.0;
 static NSString *sLastSummary = nil;
 static BOOL sLoggedNoBar = NO;
 
+// Height negotiation guard: if the host keeps snapping the input view back to its
+// original height, stop after a few attempts instead of fighting every layout pass.
+static CGFloat sPendingInputTarget = -1.0;
+static NSInteger sRejectCount = 0;
+static BOOL sHeightRejected = NO;
+static BOOL sLoggedHeightReject = NO;
+
 static void qingc_wetypebare_setHeight(UIView *view, CGFloat height) {
     if (!view || !isfinite(height) || height < 0.0) {
         return;
@@ -348,6 +355,25 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     //    removedBar is how much of the bar is gone relative to its full height, so
     //    the key panel keeps its own size and only the empty row disappears.
     CGFloat removedBar = MAX(0.0, sBarBand - targetBar);
+
+    // Did the host accept the height we asked for last time?
+    if (sPendingInputTarget > 0.0) {
+        if (fabs(inputHeight - sPendingInputTarget) <= 1.5) {
+            sRejectCount = 0;
+        } else if (inputHeight >= sInputBase - 1.0) {
+            sRejectCount++;
+            if (sRejectCount >= 4 && !sHeightRejected) {
+                sHeightRejected = YES;
+                if (!sLoggedHeightReject) {
+                    sLoggedHeightReject = YES;
+                    qingc_wetypebare_writeLog([NSString stringWithFormat:
+                        @"HEIGHT REJECTED: host restored %.0f four times, keeping the bar collapsed "
+                        @"without shrinking the keyboard", inputHeight]);
+                }
+            }
+        }
+    }
+
     CGFloat reclaimed = 0.0;
     if (collapseHeight && removedBar > 0.5) {
         // Only reflow while the view still sits at its untouched height. If WeType
@@ -356,10 +382,11 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
             CGFloat newMainHeight = MAX(panelHeight, sMainBase - removedBar);
             qingc_wetypebare_setHeight(mainView, newMainHeight);
         }
-        if (inputHeight >= sInputBase - 1.0) {
+        if (inputHeight >= sInputBase - 1.0 && !sHeightRejected) {
             CGFloat newInputHeight = MAX(panelHeight + 8.0, sInputBase - removedBar);
             if (newInputHeight < inputHeight - 0.5) {
                 qingc_wetypebare_setHeight(inputView, newInputHeight);
+                sPendingInputTarget = newInputHeight;
                 reclaimed = inputHeight - newInputHeight;
             }
         }
