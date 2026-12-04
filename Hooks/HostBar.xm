@@ -98,11 +98,9 @@ static void qingc_observeKeyboard(void) {
     }];
 }
 
-// 通知没来（比如键盘一直被复用的场景）时，从窗口列表里认键盘宿主窗口。
+// 通知没来（比如键盘一直复用、或高度被键盘侧改动后系统不发通知）时，
+// 从窗口列表里认键盘宿主窗口。每一帧都重新取，保证跟随高度变化。
 static BOOL qingc_adoptHostedWindow(NSArray<UIWindow *> *windows) {
-    if (sKbFromNotification) {
-        return YES;
-    }
     CGFloat screenHeight = UIScreen.mainScreen.bounds.size.height;
     CGFloat screenWidth = UIScreen.mainScreen.bounds.size.width;
     for (UIWindow *window in windows) {
@@ -111,7 +109,7 @@ static BOOL qingc_adoptHostedWindow(NSArray<UIWindow *> *windows) {
             continue;
         }
         CGRect frame = window.frame;
-        if (frame.size.height < 160.0 || frame.size.height > screenHeight * 0.6) {
+        if (frame.size.height < 160.0 || frame.size.height > screenHeight * 0.7) {
             continue;
         }
         if (frame.size.width < screenWidth * 0.8) {
@@ -119,9 +117,10 @@ static BOOL qingc_adoptHostedWindow(NSArray<UIWindow *> *windows) {
         }
         sKbTop = CGRectGetMinY(frame);
         sKbHeight = CGRectGetHeight(frame);
+        sKbFromNotification = YES;
         return YES;
     }
-    return NO;
+    return sKbFromNotification;
 }
 
 #pragma mark - Bar detection
@@ -144,8 +143,10 @@ static BOOL qingc_looksLikeBar(UIWindow *window, CGFloat kbTop, CGFloat screenWi
         return NO;
     }
     CGFloat bottom = CGRectGetMaxY(frame);
-    if (bottom > kbTop + 6.0) {
-        return NO;                // 已经在键盘矩形内部，不是「贴在键盘上方」那条
+    // 允许它已经待在键盘矩形内部（那正是摆好之后的状态），
+    // 但不能低到键区中段，也不能高到状态栏区域。
+    if (bottom > kbTop + 260.0) {
+        return NO;
     }
     if (bottom < kbTop - 320.0) {
         return NO;                // 太靠上，那是状态栏 / 导航栏区域
@@ -169,36 +170,42 @@ static void qingc_scan(void) {
     NSDictionary *state = qingc_stateRead();
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
 
-    if (!state) {
-        if (now - sLastLog > 5.0) {
-            sLastLog = now;
-            qingc_logLine(sHostLogTag, @"HOST no state file (%@)", qingc_statePath());
+    // 键盘侧的状态文件只能落在它自己的沙盒里，宿主侧未必读得到。
+    // 读不到也必须继续：候选栏那一行在微信上是固定 56pt，用默认值先摆正，
+    // 等状态通了再换成真实值。只有键盘完全不在屏上时才停手。
+    BOOL haveState = NO;
+    CGFloat barHeight = 56.0;          // 微信工具栏 / 候选栏整行高度
+    BOOL candidateVisible = NO;
+    CGFloat candidateHeight = 0.0;
+    CGFloat screenWidth = UIScreen.mainScreen.bounds.size.width;
+
+    if (state) {
+        BOOL active = [state[@"active"] boolValue];
+        NSTimeInterval stamp = [state[@"ts"] doubleValue];
+        if (active && now - stamp <= 5.0) {
+            haveState = YES;
+            CGFloat value = [state[@"barHeight"] doubleValue];
+            if (value > 8.0) {
+                barHeight = value;
+            }
+            candidateVisible = [state[@"candVisible"] boolValue];
+            candidateHeight = [state[@"candHeight"] doubleValue];
+            CGFloat width = [state[@"screenW"] doubleValue];
+            if (width > 100.0) {
+                screenWidth = width;
+            }
         }
-        return;
-    }
-    BOOL active = [state[@"active"] boolValue];
-    NSTimeInterval stamp = [state[@"ts"] doubleValue];
-    if (!active || now - stamp > 5.0) {
-        return;
     }
 
     NSArray<UIWindow *> *windows = qingc_allWindows();
     if (!qingc_adoptHostedWindow(windows)) {
         if (now - sLastLog > 2.0) {
             sLastLog = now;
-            qingc_logLine(sHostLogTag, @"HOST keyboard frame unknown (windows=%lu)",
-                          (unsigned long)windows.count);
+            qingc_logLine(sHostLogTag, @"HOST keyboard not on screen (windows=%lu state=%d)",
+                          (unsigned long)windows.count, haveState ? 1 : 0);
         }
         return;
     }
-
-    CGFloat screenWidth = [state[@"screenW"] doubleValue];
-    if (screenWidth < 100.0) {
-        screenWidth = UIScreen.mainScreen.bounds.size.width;
-    }
-    CGFloat barHeight = [state[@"barHeight"] doubleValue];
-    BOOL candidateVisible = [state[@"candVisible"] boolValue];
-    CGFloat candidateHeight = [state[@"candHeight"] doubleValue];
 
     UIWindow *best = nil;
     NSMutableString *dump = [NSMutableString string];
@@ -224,8 +231,9 @@ static void qingc_scan(void) {
     // 两种状态高度不同，所以两个值都记下来，给下一版做让位计算用。
     CGFloat targetY = sKbTop + barHeight;
 
-    NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%d|%.0f|%@|%@",
-                           sKbTop, barHeight, candidateVisible ? 1 : 0, candidateHeight,
+    NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%d|%d|%.0f|%@|%@",
+                           sKbTop, barHeight, haveState ? 1 : 0,
+                           candidateVisible ? 1 : 0, candidateHeight,
                            best ? NSStringFromClass([best class]) : @"-",
                            best ? NSStringFromCGRect(best.frame) : @"-"];
     if ([signature isEqualToString:sLastSignature] && now - sLastLog < 3.0) {
@@ -235,8 +243,9 @@ static void qingc_scan(void) {
     sLastLog = now;
 
     NSMutableString *report = [NSMutableString stringWithFormat:
-        @"HOST kb=(top=%.0f h=%.0f) bar=%.0f cand=%d/%.0f windows=%lu%@",
+        @"HOST kb=(top=%.0f h=%.0f) bar=%.0f src=%@ cand=%d/%.0f windows=%lu%@",
         sKbTop, sKbHeight, barHeight,
+        haveState ? @"state" : @"default",
         candidateVisible ? 1 : 0, candidateHeight,
         (unsigned long)windows.count, dump];
     if (best) {
@@ -247,7 +256,7 @@ static void qingc_scan(void) {
         [report appendString:@"\n    BAR not found in this process"];
     }
 
-    BOOL autoPlace = qingc_prefBool(@"autoPlace", NO);
+    BOOL autoPlace = qingc_prefBool(@"autoPlace", YES);
     double offset = qingc_prefDouble(@"autoPlaceOffset", 0.0);
     if (!autoPlace) {
         [report appendString:@"\n    MODE probe (autoPlace=NO, nothing moved)"];

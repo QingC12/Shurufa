@@ -1,5 +1,10 @@
 #!/bin/sh
-# 预先建好日志目录并放开权限，避免 dylib 在沙盒里自己创建失败。
+# 两件事：
+#   1. 建好日志/状态目录并放开权限
+#   2. 生成 QingcHostBar 的 filter —— 逐一扫描设备上所有 App 的 bundle id
+#
+# 第 2 件是关键：ElleKit/roothide 对「空 Filter」的 plist 直接跳过、不注入，
+# 上一版就是因为这个，宿主侧 dylib 一次都没加载，日志里连 index 都没有。
 set -u
 
 JB=""
@@ -7,10 +12,69 @@ if [ -d /var/jb ]; then
     JB="/var/jb"
 fi
 
+# --- 1. 目录与权限 -------------------------------------------------------
 for d in "$JB/Library/qingc" "$JB/tmp" "/var/mobile/Library/Preferences/qingc"; do
     [ -n "$d" ] || continue
     mkdir -p "$d" 2>/dev/null || true
     chmod 777 "$d" 2>/dev/null || true
 done
+
+MARK="$JB/Library/qingc/installed.txt"
+date '+installed %Y-%m-%d %H:%M:%S' > "$MARK" 2>/dev/null || true
+chmod 644 "$MARK" 2>/dev/null || true
+
+# --- 2. 生成 filter -----------------------------------------------------
+PLIST="$JB/Library/MobileSubstrate/DynamicLibraries/QingcHostBar.plist"
+TMP="/tmp/qingc_hostbar_$$.plist"
+REPORT="$JB/Library/qingc/postinst.log"
+
+IDS=""
+for app in /var/containers/Bundle/Application/*/*.app /Applications/*.app; do
+    [ -f "$app/Info.plist" ] || continue
+    bid=""
+    if command -v plutil >/dev/null 2>&1; then
+        bid=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist" 2>/dev/null) || bid=""
+    fi
+    [ -n "$bid" ] || continue
+    case "$bid" in
+        *'<'*|*'>'*|*' '*) continue ;;
+    esac
+    IDS="$IDS$bid
+"
+done
+
+UNIQ=$(printf '%s' "$IDS" | sort -u | grep -v '^[[:space:]]*$')
+COUNT=$(printf '%s\n' "$UNIQ" | grep -c . 2>/dev/null || true)
+
+if [ "${COUNT:-0}" -lt 5 ]; then
+    echo "scan failed, ids=$COUNT, keep bundled plist" > "$REPORT" 2>/dev/null || true
+    exit 0
+fi
+
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    echo '<plist version="1.0">'
+    echo '<dict>'
+    echo '	<key>Filter</key>'
+    echo '	<dict>'
+    echo '		<key>Bundles</key>'
+    echo '		<array>'
+    printf '%s\n' "$UNIQ" | while IFS= read -r bid; do
+        [ -n "$bid" ] || continue
+        echo "			<string>$bid</string>"
+    done
+    echo '		</array>'
+    echo '	</dict>'
+    echo '</dict>'
+    echo '</plist>'
+} > "$TMP" 2>/dev/null
+
+if [ -s "$TMP" ] && [ -f "$PLIST" ]; then
+    cp "$TMP" "$PLIST" 2>/dev/null && chmod 644 "$PLIST" 2>/dev/null || true
+    echo "generated filter with $COUNT bundle ids" > "$REPORT" 2>/dev/null || true
+    chmod 644 "$REPORT" 2>/dev/null || true
+fi
+rm -f "$TMP"
 
 exit 0

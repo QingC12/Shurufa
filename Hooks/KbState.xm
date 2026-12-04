@@ -136,6 +136,28 @@ static CFAbsoluteTime sLastWrite = 0.0;
 static NSString *sLastSignature = nil;
 static BOOL sInReport = NO;
 
+// 让位：键盘整体加高 sExpandHeight，键区下推同样距离，空出一条给鱿鱼栏。
+// 只对当前这个输入视图实例生效（弱引用比对），不碰微信其它视图。
+static __weak UIView *sTargetInputView = nil;
+static CGFloat sExpandHeight = 0.0;
+static BOOL sInReflow = NO;
+// 上一次我们自己写出去的高度，用于识别「微信把放大后的值又写回来」。
+static CGFloat sLastWrittenHeight = 0.0;
+
+static void qingc_reflow(UIView *panel, CGFloat barHeight) {
+    if (sExpandHeight <= 0.5 || !panel || sInReflow || barHeight < 8.0) {
+        return;
+    }
+    sInReflow = YES;
+    CGFloat wantedY = barHeight + sExpandHeight;
+    CGRect frame = panel.frame;
+    if (fabs(frame.origin.y - wantedY) > 0.5) {
+        frame.origin.y = wantedY;
+        panel.frame = frame;
+    }
+    sInReflow = NO;
+}
+
 static void qingc_report(UIView *inputView) {
     if (!inputView || sInReport) {
         return;
@@ -149,7 +171,13 @@ static void qingc_report(UIView *inputView) {
     }
     UIView *candidate = bar ? qingc_bestCandidate(bar) : qingc_bestCandidate(inputView);
 
+    if (sTargetInputView != inputView) {
+        sTargetInputView = inputView;
+        sLastWrittenHeight = 0.0;
+    }
     CGFloat barHeight = bar ? CGRectGetHeight(bar.frame) : 0.0;
+    qingc_reflow(panel, barHeight);
+
     CGFloat barY = bar ? CGRectGetMinY(bar.frame) : 0.0;
     CGFloat panelY = panel ? CGRectGetMinY(panel.frame) : 0.0;
     CGFloat panelHeight = panel ? CGRectGetHeight(panel.frame) : 0.0;
@@ -221,6 +249,38 @@ static void qingc_markInactive(void) {
 @interface WBCandidateView : UIView
 @end
 
+@interface UIInputView : UIView
+@end
+
+// 键盘高度唯一的合法入口：微信每次布局都会写 inputView 的 frame，
+// 在写入前把高度加 sExpandHeight，键盘就整体变高、顶边上移同样距离，
+// 屏幕上多出来的那条正好给鱿鱼栏。只对当前实例生效，不影响其它视图。
+//
+// 关键：必须能区分「微信给的原值」和「我们自己写出去的值」，
+// 否则微信读回放大后的高度再写一次，会被再放大一遍，逐帧累积到爆。
+%hook UIInputView
+
+- (void)setFrame:(CGRect)frame {
+    if (sExpandHeight > 0.5 && (UIView *)self == sTargetInputView) {
+        CGFloat height = frame.size.height;
+        if (height > 150.0 && height < 800.0) {
+            if (sLastWrittenHeight > 0.0 && fabs(height - sLastWrittenHeight) < 1.5) {
+                // 微信把我们写出去的值又写回来了：保持原样，不再叠加。
+                frame.size.height = sLastWrittenHeight;
+            } else {
+                CGFloat expanded = height + sExpandHeight;
+                if (expanded < 800.0) {
+                    frame.size.height = expanded;
+                    sLastWrittenHeight = expanded;
+                }
+            }
+        }
+    }
+    %orig(frame);
+}
+
+%end
+
 %hook UIInputViewController
 
 - (void)viewDidLayoutSubviews {
@@ -286,12 +346,21 @@ static void qingc_markInactive(void) {
             @"INJECTED pid=%d proc=%@ bundle=%@ root=%@",
             getpid(), processName, bundleID, qingc_statePath());
 
+        qingc_logReset(kLogTag);
+
+        BOOL expand = qingc_prefBool(@"expandKeyboard", YES);
+        sExpandHeight = expand ? qingc_prefDouble(@"extenderHeight", 50.0) : 0.0;
+        if (sExpandHeight < 0.0 || sExpandHeight > 120.0) {
+            sExpandHeight = 0.0;
+        }
+
         qingc_logLine(kLogTag,
-            @"=== QingcKbState loaded pid=%d proc=%@ bundle=%@ log=%@ state=%@ classes bar=%d panel=%d cand=%d ===",
+            @"=== QingcKbState loaded pid=%d proc=%@ bundle=%@ log=%@ state=%@ classes bar=%d panel=%d cand=%d expand=%.0f ===",
             getpid(), processName, bundleID,
             qingc_logPath(kLogTag), qingc_statePath(),
             NSClassFromString(@"WBTopBar") != Nil ? 1 : 0,
             NSClassFromString(@"WBKeyboardView") != Nil ? 1 : 0,
-            NSClassFromString(@"WBCandidateView") != Nil ? 1 : 0);
+            NSClassFromString(@"WBCandidateView") != Nil ? 1 : 0,
+            sExpandHeight);
     }
 }

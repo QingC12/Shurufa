@@ -181,8 +181,25 @@ void qingc_stateWrite(NSDictionary *state) {
 NSDictionary *qingc_stateRead(void) {
     NSDictionary *best = nil;
     NSTimeInterval bestStamp = 0.0;
+
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
     for (NSString *dir in qingc_candidateDirs()) {
-        NSString *path = [dir stringByAppendingPathComponent:kQingcStateName];
+        [paths addObject:[dir stringByAppendingPathComponent:kQingcStateName]];
+    }
+
+    // 键盘扩展的沙盒只允许写自己的容器，全局目录在真机上全被拦。
+    // 宿主侧只能反过来去那些容器里找——文件名是我们独有，扫一遍即可。
+    NSString *pluginKit = @"/var/mobile/Containers/Data/PluginKitPlugin";
+    NSArray<NSString *> *containers =
+        [[NSFileManager defaultManager] contentsOfDirectoryAtPath:pluginKit error:NULL];
+    for (NSString *name in containers) {
+        NSString *path = [[[pluginKit stringByAppendingPathComponent:name]
+                           stringByAppendingPathComponent:@"tmp"]
+                          stringByAppendingPathComponent:kQingcStateName];
+        [paths addObject:path];
+    }
+
+    for (NSString *path in paths) {
         NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
         if (![dict isKindOfClass:[NSDictionary class]]) {
             continue;
