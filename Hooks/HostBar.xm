@@ -165,6 +165,9 @@ static BOOL qingc_looksLikeBar(UIWindow *window, CGFloat kbTop, CGFloat screenWi
 static NSString *sLastSignature = nil;
 static CFAbsoluteTime sLastLog = 0.0;
 static NSInteger sResetCount = 0;
+// 键盘侧通过 Darwin 通知明确告知「加高已被系统接受」，只有那一刻才允许搬快捷栏。
+// 之前用「键盘高度 >= 400」猜，猜错了就把快捷栏塞进键区里。
+static BOOL sKbExpanded = NO;
 
 static void qingc_scan(void) {
     NSDictionary *state = qingc_stateRead();
@@ -231,13 +234,12 @@ static void qingc_scan(void) {
     // 只有在键盘确实被抬高之后才允许摆放：否则快捷栏会落进键盘内部、
     // 直接盖住键区顶部，比不动更糟。原始键盘高度这台机器是 361。
     CGFloat targetY = sKbTop + barHeight;
-    BOOL expanded = (sKbHeight >= qingc_prefDouble(@"placeMinKbHeight", 400.0));
     BOOL forcePlace = qingc_prefBool(@"forcePlace", NO);
-    if (!expanded && !forcePlace) {
+    if (!sKbExpanded && !forcePlace) {
         if (now - sLastLog > 3.0) {
             sLastLog = now;
             qingc_logLine(sHostLogTag,
-                @"HOST wait: keyboard h=%.0f (<400, not expanded yet) bar=%.0f",
+                @"HOST wait: keyboard not expanded yet (h=%.0f bar=%.0f) — bar not moved",
                 sKbHeight, barHeight);
         }
         return;
@@ -269,11 +271,13 @@ static void qingc_scan(void) {
              [[NSProcessInfo processInfo] processName],
              NSStringFromClass([best class]),
              CGRectGetMinY(best.frame), targetY, sKbTop, barHeight]);
+        qingc_notifyPost(kQingcNotifyHbBar);
     } else {
         [report appendString:@"\n    BAR not found in this process"];
         qingc_probeSet(@"barMissing",
             [NSString stringWithFormat:@"proc=%@ kb=%.0f windows=%lu",
              [[NSProcessInfo processInfo] processName], sKbTop, (unsigned long)windows.count]);
+        qingc_notifyPost(kQingcNotifyHbNone);
     }
 
     BOOL autoPlace = qingc_prefBool(@"autoPlace", YES);
@@ -323,6 +327,16 @@ static void qingc_scan(void) {
         // 哪些进程被注入，不必去翻每个 App 容器的 UUID 目录。
         qingc_probeSet([NSString stringWithFormat:@"injected-%@", processName],
                        [NSString stringWithFormat:@"pid=%d bundle=%@", getpid(), bundleID]);
+
+        // 宿主侧被注入这件事，键盘侧看不到它的日志（沙盒只允许写自己容器），
+        // 所以用 Darwin 通知把「我活着」送回键盘进程，写进键盘那份日志里。
+        qingc_notifyPost(kQingcNotifyHbLoaded);
+        qingc_notifyObserve(kQingcNotifyKbExpanded, ^{
+            sKbExpanded = YES;
+        });
+        qingc_notifyObserve(kQingcNotifyKbHidden, ^{
+            sKbExpanded = NO;
+        });
 
         sHostLogTag = [NSString stringWithFormat:@"QingcHostBar-%@", processName];
 

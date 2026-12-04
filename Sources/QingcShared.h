@@ -34,6 +34,18 @@ double qingc_prefDouble(NSString *key, double fallback);
 /// 用户在 Filza 里直接就能打开，不用去翻容器 UUID。
 void qingc_probeSet(NSString *key, id value);
 
+/// Darwin 通知通道。沙盒不拦、两个进程都能收发，而且不需要共享文件。
+/// Darwin 通知本身不携带 payload，所以只用来做「谁活着 / 谁确认了」这种一次性信令。
+extern NSString *const kQingcNotifyKbShown;      // 键盘侧：键盘已上屏并上报几何
+extern NSString *const kQingcNotifyKbHidden;     // 键盘侧：键盘收走
+extern NSString *const kQingcNotifyKbExpanded;   // 键盘侧：确认加高被系统接受
+extern NSString *const kQingcNotifyHbLoaded;     // 宿主侧：本报被注入
+extern NSString *const kQingcNotifyHbBar;        // 宿主侧：认出了快捷栏
+extern NSString *const kQingcNotifyHbNone;       // 宿主侧：注入了但没认出快捷栏
+
+void qingc_notifyPost(NSString *name);
+void qingc_notifyObserve(NSString *name, void (^handler)(void));
+
 #ifdef __cplusplus
 }
 #endif

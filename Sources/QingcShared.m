@@ -306,3 +306,61 @@ void qingc_probeSet(NSString *key, id value) {
                           kCFPreferencesAnyHost);
     CFPreferencesAppSynchronize(domain);
 }
+
+#pragma mark - Darwin notifications
+
+NSString *const kQingcNotifyKbShown = @"com.qingc.wetypebare.kb.shown";
+NSString *const kQingcNotifyKbHidden = @"com.qingc.wetypebare.kb.hidden";
+NSString *const kQingcNotifyKbExpanded = @"com.qingc.wetypebare.kb.expanded";
+NSString *const kQingcNotifyHbLoaded = @"com.qingc.wetypebare.hb.loaded";
+NSString *const kQingcNotifyHbBar = @"com.qingc.wetypebare.hb.bar";
+NSString *const kQingcNotifyHbNone = @"com.qingc.wetypebare.hb.none";
+
+// 观察者必须活到进程结束，所以用一个静态数组持有 block。
+static NSMutableArray *sNotifyObservers = nil;
+
+@interface QingcNotifyObserver : NSObject
+@property (nonatomic, copy) void (^handler)(void);
+@end
+
+@implementation QingcNotifyObserver
+@end
+
+static void qingc_notify_callback(__unused CFNotificationCenterRef center,
+                                  void *observer,
+                                  __unused CFNotificationName name,
+                                  __unused const void *object,
+                                  __unused CFDictionaryRef userInfo) {
+    QingcNotifyObserver *token = (__bridge QingcNotifyObserver *)observer;
+    if (token.handler) {
+        token.handler();
+    }
+}
+
+void qingc_notifyPost(NSString *name) {
+    if (name.length == 0) {
+        return;
+    }
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        (__bridge CFNotificationName)name,
+                                        NULL, NULL, true);
+}
+
+void qingc_notifyObserve(NSString *name, void (^handler)(void)) {
+    if (name.length == 0 || !handler) {
+        return;
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sNotifyObservers = [NSMutableArray array];
+    });
+    QingcNotifyObserver *token = [[QingcNotifyObserver alloc] init];
+    token.handler = handler;
+    [sNotifyObservers addObject:token];
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)token,
+                                    qingc_notify_callback,
+                                    (__bridge CFStringRef)name,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+}
