@@ -78,6 +78,49 @@ static UIView *qingc_wetypebare_inputViewAncestor(UIView *view) {
 
 %end
 
+// The controller's viewDidLayoutSubviews is not enough: the device log shows the
+// bar back at 56 pt and the WeType logo back on screen while no apply ran, i.e.
+// WeType lays its own container out again (mode switch, candidate update) without
+// touching the controller's lifecycle. These two hooks run after WeType finished
+// its layout and put the collapse and the hidden chrome back.
+%hook WBMainInputView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!qingc_wetypebare_enabled() || sInApply) {
+        return;
+    }
+    if (self.bounds.size.height < 120.0) {
+        return;
+    }
+    sInApply = YES;
+    qingc_wetypebare_applyToInputView(self);
+    sInApply = NO;
+}
+
+%end
+
+// The bar draws itself in its own layout pass; collapsing its frame from the
+// container's pass alone leaves the blank strip on screen whenever WeType
+// re-lays-out the bar afterwards.
+%hook WBTopBar
+
+- (void)layoutSubviews {
+    %orig;
+    if (!qingc_wetypebare_enabled() || sInApply) {
+        return;
+    }
+    UIView *inputView = qingc_wetypebare_inputViewAncestor(self);
+    if (!inputView || inputView.bounds.size.height < 120.0) {
+        return;
+    }
+    sInApply = YES;
+    qingc_wetypebare_applyToInputView(inputView);
+    sInApply = NO;
+}
+
+%end
+
 // Safety net: if Tencent overrides the lifecycle methods without calling super,
 // the hooks above never fire. Catch the moment any keyboard subview is attached
 // to its window and reflow from the enclosing input view.
@@ -107,11 +150,15 @@ static UIView *qingc_wetypebare_inputViewAncestor(UIView *view) {
         // Load the preference snapshot once; the tweak never writes defaults.
         [QingcWeTypeBareConfig qingc_wetypebare_shared];
         // One-shot process banner: proves which keyboard process received the
-        // tweak before any keyboard controller exists.
+        // tweak before any keyboard controller exists, and whether the private
+        // view classes the hooks need are present in this build.
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"<unknown>";
         NSString *processName = [[NSProcessInfo processInfo] processName] ?: @"<unknown>";
         qingc_wetypebare_logMessage([NSString stringWithFormat:
-            @"=== QingcWeTypeBare loaded pid=%d bundle=%@ process=%@ log=%@ ===",
-            getpid(), bundleID, processName, qingc_wetypebare_logFilePath()]);
+            @"=== QingcWeTypeBare loaded pid=%d bundle=%@ process=%@ main=%d bar=%d log=%@ ===",
+            getpid(), bundleID, processName,
+            objc_getClass("WBMainInputView") != Nil,
+            objc_getClass("WBTopBar") != Nil,
+            qingc_wetypebare_logFilePath()]);
     }
 }
