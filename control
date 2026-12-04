@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.1.0
+Version: 0.1.1
 Architecture: iphoneos-arm64e
-Description: 阶段 0 · SpringBoard 只读探针。不画任何界面、不改任何布局，只把键盘窗口的类名、层级、原生与第三方键盘的判定依据写进日志，供下一阶段定坐标。
+Description: 阶段 0 · SpringBoard 只读探针。不画任何界面、不改任何布局，只把键盘窗口的类名、层级、原生与第三方键盘的判定依据写进日志（0.1.1 改为真实写入探测 + 8 个候选路径），供下一阶段定坐标。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

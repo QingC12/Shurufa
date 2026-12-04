@@ -21,37 +21,78 @@
 #import <unistd.h>
 #import <math.h>
 
-#define QC_VERSION      @"0.1.0"
+#define QC_VERSION      @"0.1.1"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
 #pragma mark - 日志
 
+// 试一个路径：真实 append 一行，写得进去才算数。
+// isWritableFileAtPath 只看 POSIX 权限，看不到 SpringBoard 的沙盒 profile，
+// 上一版就是被它骗了 —— /var/mobile 根目录权限是 666，但沙盒照样拒。
+static BOOL QingcAppendProbe(NSString *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (dir.length && ![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    if (![fm fileExistsAtPath:path]) {
+        [fm createFileAtPath:path contents:nil attributes:nil];
+    }
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) {
+        return NO;
+    }
+    BOOL ok = NO;
+    @try {
+        [fh seekToEndOfFile];
+        [fh writeData:[@"probe\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        ok = YES;
+    } @catch (__unused NSException *e) {
+        ok = NO;
+    }
+    [fh closeFile];
+    return ok;
+}
+
+// 候选顺序 = 从「最可能在沙盒白名单里、又最容易被 Filza 找到」开始往下退。
+// 前三项是 SpringBoard 自己的缓存 / 偏好目录，越狱环境下这几处几乎必可写。
 static NSString *QingcLogPath(void) {
     static NSString *cached = nil;
     if (cached) {
         return cached;
     }
-    NSArray<NSString *> *cands = @[
-        @"/var/mobile/qingc_global.log",
-        @"/var/mobile/Library/Caches/qingc_global.log",
-        @"/var/tmp/qingc_global.log",
-        @"/tmp/qingc_global.log",
-        @"/var/jb/var/mobile/qingc_global.log",
-    ];
-    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *cands =
+        [NSMutableArray arrayWithArray:@[
+            @"/var/mobile/Library/Caches/qingc_global.log",
+            @"/var/mobile/Library/Caches/com.apple.springboard/qingc_global.log",
+            @"/var/mobile/Library/Preferences/qingc_global.log",
+            @"/var/mobile/Library/Logs/qingc_global.log",
+            @"/var/mobile/Documents/qingc_global.log",
+            @"/private/var/log/qingc_global.log",
+            @"/var/tmp/qingc_global.log",
+        ]];
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"qingc_global.log"];
+    if (tmp.length) {
+        [cands addObject:tmp];
+    }
+
     for (NSString *p in cands) {
-        NSString *dir = [p stringByDeletingLastPathComponent];
-        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        if (![fm fileExistsAtPath:p]) {
-            [fm createFileAtPath:p contents:nil attributes:nil];
-        }
-        if ([fm isWritableFileAtPath:p]) {
+        if (QingcAppendProbe(p)) {
             cached = p;
+            // 路径本身写进偏好域，用户在 Filza 里看
+            // /var/mobile/Library/Preferences/com.qingc.globalbar.plist 的 logPath 就知道写哪了
+            @try {
+                CFPreferencesSetAppValue(CFSTR("logPath"),
+                                         (__bridge CFStringRef)p,
+                                         CFSTR("com.qingc.globalbar"));
+                CFPreferencesAppSynchronize(CFSTR("com.qingc.globalbar"));
+            } @catch (__unused NSException *e) {
+            }
             return cached;
         }
     }
-    cached = [NSTemporaryDirectory() stringByAppendingPathComponent:@"qingc_global.log"];
+    cached = tmp.length ? tmp : @"/dev/null";
     return cached;
 }
 
@@ -63,6 +104,9 @@ static void QingcLog(NSString *fmt, ...) {
 
     @try {
         NSString *path = QingcLogPath();
+        if ([path isEqualToString:@"/dev/null"]) {
+            return;
+        }
         NSFileManager *fm = [NSFileManager defaultManager];
         NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
         if (attr && [attr fileSize] > QC_LOG_MAX) {

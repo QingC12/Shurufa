@@ -1,10 +1,11 @@
 #!/bin/sh
-# 预建日志文件并放开权限：SpringBoard 进程写日志时不一定有权限自己创建。
-mkdir -p /var/mobile
-if [ ! -f /var/mobile/qingc_global.log ]; then
-    touch /var/mobile/qingc_global.log
-fi
-chmod 666 /var/mobile/qingc_global.log
-# 逃生阀目录同权限，方便用户用 Filza 直接建 .off 文件
-chmod 755 /var/mobile
+# SpringBoard 沙盒不认 POSIX 权限，chmod 只管「文件存在且权限放开」，
+# 真正决定能不能写的是沙盒 profile。这里预先建好文件 + 放开权限，
+# 让沙盒允许的目录里文件直接可用，省掉插件自己 createFile 那一步。
+mkdir -p /var/mobile/Library/Caches
+touch /var/mobile/Library/Caches/qingc_global.log
+chmod 666 /var/mobile/Library/Caches/qingc_global.log
+mkdir -p /var/mobile/Library/Logs
+touch /var/mobile/Library/Logs/qingc_global.log
+chmod 666 /var/mobile/Library/Logs/qingc_global.log
 exit 0
