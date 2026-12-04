@@ -1,6 +1,6 @@
 Package: com.qingc.wetypebare
 Name: 键盘分层：候选栏 → 快捷栏 → 键区
-Version: 8.4.0
+Version: 8.4.1
 Architecture: iphoneos-arm64e
 Description: 把第三方键盘快捷栏（SquidExtender）摆到候选栏下方、键区上方。不再改键盘高度（扩展进程顶高后会被窗口裁掉），只在键盘窗口自带的空隙里把键区下移，宿主侧把快捷栏窗口放进这条空隙。
 Maintainer: qingc

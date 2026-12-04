@@ -171,6 +171,7 @@ static BOOL sKbExpanded = NO;
 static CFAbsoluteTime sLastExpandedAt = 0.0;
 // 我们有没有动过它的 frame。没动过就不要去动，免得把正常布局弄乱。
 static BOOL sHasMoved = NO;
+static CFAbsoluteTime sLastBarSignal = 0.0;
 
 static void qingc_scan(void) {
     NSDictionary *state = qingc_stateRead();
@@ -233,6 +234,13 @@ static void qingc_scan(void) {
         }
     }
 
+    // 先把「认没认出快捷栏」告诉键盘侧：它据此决定要不要在窗口空隙里开位。
+    // 必须放在摆放门禁之前，否则会变成「等开位才发信号、键盘侧等信号才开位」的死锁。
+    if (now - sLastBarSignal > 0.5) {
+        sLastBarSignal = now;
+        qingc_notifyPost(best ? kQingcNotifyHbBar : kQingcNotifyHbNone);
+    }
+
     // 候选栏那一行就是微信的 WBTopBar（空闲态图标行 / 打字态候选词行，都是 56）。
     // 键盘侧只有在窗口自带空隙装得下时才会开位；开了就把快捷栏放进
     // kbTop + 56 这条空隙里（候选栏下方、键区上方），空隙关了再搬回键盘上方。
@@ -278,13 +286,11 @@ static void qingc_scan(void) {
              [[NSProcessInfo processInfo] processName],
              NSStringFromClass([best class]),
              CGRectGetMinY(best.frame), targetY, sKbTop, barHeight]);
-        qingc_notifyPost(kQingcNotifyHbBar);
     } else {
         [report appendString:@"\n    BAR not found in this process"];
         qingc_probeSet(@"barMissing",
             [NSString stringWithFormat:@"proc=%@ kb=%.0f windows=%lu",
              [[NSProcessInfo processInfo] processName], sKbTop, (unsigned long)windows.count]);
-        qingc_notifyPost(kQingcNotifyHbNone);
     }
 
     BOOL autoPlace = qingc_prefBool(@"autoPlace", YES);

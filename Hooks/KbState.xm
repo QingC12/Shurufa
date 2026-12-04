@@ -196,8 +196,11 @@ static CFAbsoluteTime sLastWrite = 0.0;
 static NSString *sLastSignature = nil;
 static BOOL sInReport = NO;
 
-// 想给快捷栏开出的高度。只有窗口自带的空隙装得下才真的开。
+// 想给快捷栏开出的高度。只有窗口自带的空隙装得下、并且宿主侧确认已经抓到
+// 快捷栏窗口，才真的开。宿主侧没抓到就别开，否则只是多一条空白色带。
 static CGFloat sWantedGap = 0.0;
+static BOOL sHostBarFound = NO;
+static CFAbsoluteTime sHostBarAt = 0.0;
 static BOOL sLoggedGapOpen = NO;
 static BOOL sLoggedGapNone = NO;
 
@@ -239,7 +242,8 @@ static void qingc_report(UIView *inputView) {
         slack = windowHeight - contentHeight;
     }
     CGFloat gap = 0.0;
-    if (sWantedGap > 0.5 && barHeight >= 8.0 && panelHeight > 60.0 &&
+    BOOL hostFresh = (sHostBarFound && (CFAbsoluteTimeGetCurrent() - sHostBarAt < 2.0));
+    if (hostFresh && sWantedGap > 0.5 && barHeight >= 8.0 && panelHeight > 60.0 &&
         slack >= sWantedGap - 2.0 &&
         windowHeight + 2.0 >= barHeight + panelHeight + sWantedGap) {
         gap = sWantedGap;
@@ -253,8 +257,8 @@ static void qingc_report(UIView *inputView) {
     if (gap < 0.5 && !sLoggedGapNone && sDumpedBase) {
         sLoggedGapNone = YES;
         qingc_logLine(kLogTag,
-            @"GAP NONE window=%.0f content=%.0f slack=%.0f — layout left untouched",
-            windowHeight, contentHeight, slack);
+            @"GAP NONE window=%.0f content=%.0f slack=%.0f hostBar=%d — layout left untouched",
+            windowHeight, contentHeight, slack, sHostBarFound ? 1 : 0);
     }
     qingc_reflow(panel, barHeight, gap);
 
@@ -451,11 +455,13 @@ static BOOL sLoggedHbNone = NO;
             qingc_logLine(kLogTag, @"HOST SIGNAL: host tweak injected (hb.loaded)");
         });
         qingc_notifyObserve(kQingcNotifyHbBar, ^{
+            sHostBarFound = YES;
+            sHostBarAt = CFAbsoluteTimeGetCurrent();
             if (sLoggedHbBar) {
                 return;
             }
             sLoggedHbBar = YES;
-            qingc_logLine(kLogTag, @"HOST SIGNAL: host found the shortcut bar (hb.bar)");
+            qingc_logLine(kLogTag, @"HOST SIGNAL: host found the shortcut bar (hb.bar) — gap allowed");
         });
         qingc_notifyObserve(kQingcNotifyHbNone, ^{
             if (sLoggedHbNone) {
