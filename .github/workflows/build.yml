@@ -28,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld dpkg-dev fakeroot xz-utils perl \
+            build-essential clang lld llvm dpkg-dev fakeroot xz-utils perl \
             git curl ca-certificates libssl-dev zlib1g-dev rsync
           sudo curl -fsSL -o /usr/local/bin/ldid \
             https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64
@@ -68,6 +68,22 @@ jobs:
           git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
           cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
           ls -1 "$THEOS/sdks"
+
+      - name: Wire Linux toolchain into Theos
+        run: |
+          set -euo pipefail
+          BIN="$THEOS/toolchain/linux/iphone/bin"
+          mkdir -p "$BIN"
+          ln -sf "$(command -v clang)"        "$BIN/clang"
+          ln -sf "$(command -v clang++)"      "$BIN/clang++"
+          ln -sf "$(command -v ld64.lld)"     "$BIN/ld"
+          ln -sf "$(command -v lld)"          "$BIN/lld" 2>/dev/null || true
+          ln -sf /usr/local/bin/ldid          "$BIN/ldid"
+          ln -sf "$(command -v llvm-ar 2>/dev/null || command -v ar)" "$BIN/ar"
+          ln -sf "$(command -v llvm-nm 2>/dev/null || command -v nm)" "$BIN/nm"
+          ln -sf "$(command -v llvm-strip 2>/dev/null || command -v strip)" "$BIN/strip"
+          ls -l "$BIN"
+          clang --target=arm64e-apple-ios17.0 -print-target-triple
 
       - name: Build Package
         run: |
