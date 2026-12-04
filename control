@@ -1,6 +1,6 @@
 Package: com.qingc.wetypebare
 Name: 微信键盘工具栏净化
-Version: 6.1.0
+Version: 6.1.1
 Architecture: iphoneos-arm64e
 Description: 移除微信输入法键盘顶部整条工具栏（图标条），键盘整体上移贴合候选词行，布局接近系统输入法
 Maintainer: qingc

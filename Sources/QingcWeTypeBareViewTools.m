@@ -220,37 +220,53 @@ static BOOL qingc_wetypebare_flag(QingcWeTypeBareConfig *config, NSString *key, 
 
 #pragma mark - Candidate strip cleanup
 
+// True when the subtree carries real candidate text. WeType rebuilds the word
+// container on almost every keystroke, so identity is useless here: what has to
+// survive the cleanup is whatever currently holds the words.
+static BOOL qingc_wetypebare_subtreeHasText(UIView *view, NSInteger depth) {
+    if (!view || depth < 0) {
+        return NO;
+    }
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *text = ((UILabel *)view).text;
+        if (text.length > 0) {
+            return YES;
+        }
+    } else if ([view isKindOfClass:[UITextView class]] ||
+               [view isKindOfClass:[UITextField class]]) {
+        return YES;
+    }
+    for (UIView *subview in view.subviews) {
+        if (qingc_wetypebare_subtreeHasText(subview, depth - 1)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 // WeType puts the branding icon, the emoji shortcut and the expand arrow as
-// siblings of the word list inside the candidate strip. Keep the branch that
-// leads to the word list (WBArrangeView) and hide everything else, so the strip
-// looks like the system candidate row.
+// siblings of the word list inside the candidate strip. Keep every branch that
+// actually holds words and hide the chrome, so the strip looks like the system
+// candidate row in both 9-key pinyin and 26-key English.
 static void qingc_wetypebare_isolateCandidateList(UIView *candidateView) {
-    if (!candidateView) {
+    if (!candidateView || candidateView.subviews.count == 0) {
         return;
     }
-    UIView *list = qingc_wetypebare_findView(candidateView, "Arrange", 3);
-    if (!list || list == candidateView) {
+    BOOL anyText = NO;
+    for (UIView *child in candidateView.subviews) {
+        if (qingc_wetypebare_subtreeHasText(child, 6)) {
+            anyText = YES;
+            break;
+        }
+    }
+    // Nothing readable yet (mid-update): leave the strip untouched rather than
+    // risk hiding the words that are about to appear.
+    if (!anyText) {
         return;
     }
-    // Walk up from the word list to the candidate strip, hiding every sibling on
-    // the way so only this branch stays visible.
-    UIView *branch = list;
-    while (branch.superview && branch.superview != candidateView) {
-        for (UIView *sibling in branch.superview.subviews) {
-            if (sibling != branch) {
-                sibling.hidden = YES;
-            }
-        }
-        branch = branch.superview;
+    for (UIView *child in candidateView.subviews) {
+        child.hidden = !qingc_wetypebare_subtreeHasText(child, 6);
     }
-    if (branch.superview == candidateView) {
-        for (UIView *sibling in candidateView.subviews) {
-            if (sibling != branch) {
-                sibling.hidden = YES;
-            }
-        }
-    }
-    branch.hidden = NO;
 }
 
 #pragma mark - Toolbar removal
@@ -391,7 +407,11 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         }
         CGFloat band = MAX(sBarBand, barHeight);
         for (UIView *child in mainView.subviews) {
-            if (child == topBar || child == keyPanel) {
+            if (child == topBar || child == keyPanel || child == candidateView) {
+                continue;
+            }
+            // Never hide a container that carries the candidate strip.
+            if (candidateView && [candidateView isDescendantOfView:child]) {
                 continue;
             }
             CGRect frame = child.frame;
