@@ -338,12 +338,13 @@ static BOOL sLoggedNoBar = NO;
 static BOOL sDumpedTyping = NO;
 static BOOL sDumpedInitial = NO;
 
-// Height negotiation guard: if the host keeps overriding the height, stop after a
-// few attempts instead of fighting on every layout pass.
-static CGFloat sPendingInputTarget = -1.0;
-static NSInteger sContradictions = 0;
-static BOOL sHeightFrozen = NO;
-static BOOL sLoggedHeightFight = NO;
+// Resizing the containers is opt-in. WeType recomputes them on its own when the
+// bar height changes (device log: main 280 -> 269 right after the bar collapsed),
+// so the corrections are capped per bar state: converge or stop, never ping-pong.
+static CGFloat sCorrectionBarState = -1.0;
+static NSInteger sCorrections = 0;
+static BOOL sLoggedCorrectionCap = NO;
+static BOOL sLoggedOldPackage = NO;
 
 static void qingc_wetypebare_setHeight(UIView *view, CGFloat height) {
     if (!view || !isfinite(height) || height < 0.0) {
@@ -370,8 +371,20 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         return 0.0;
     }
     BOOL keepCandidates = qingc_wetypebare_flag(config, @"keepCandidates", YES);
+    // The container resize stays enabled but is capped: WeType already computes the
+    // same target on its own, so one correction is normally enough, and giving up
+    // after three keeps a hostile layout from turning into a visible loop.
     BOOL collapseHeight = qingc_wetypebare_flag(config, @"collapseHeight", YES);
     BOOL hideExtras = qingc_wetypebare_flag(config, @"hideExtraButtons", YES);
+
+    // Two copies of this tweak in one process will fight over the same views. The
+    // 5.x package under com.axs.wetypebare hides the candidate list and is the most
+    // common cause of "candidates vanish" and of a keyboard that jumps.
+    if (!sLoggedOldPackage && objc_getClass("AxsWeTypeBareConfig") != Nil) {
+        sLoggedOldPackage = YES;
+        qingc_wetypebare_writeLog(@"OLD PACKAGE PRESENT: com.axs.wetypebare (AxsWeTypeBare) "
+                                  @"is still installed in this process; uninstall it and respring");
+    }
 
     // 1. Locate the pieces. Class names first (verified on device), structure second.
     UIView *topBar = qingc_wetypebare_findView(inputView, "TopBar", 6);
@@ -531,42 +544,38 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
             candidateView.frame = frame;
         }
 
-        // 5. Reflow. The keyboard is (key panel + bar + a constant bottom margin),
-        //    so the target is recomputed from the panel on every pass: it shrinks
-        //    when the bar goes away and grows back by exactly the candidate row.
+        // 5. WeType reacts to the bar height by itself: the device log shows it
+        //    recomputing the container (main 280 -> 269) right after the bar
+        //    collapsed. Fighting that every pass is what made the keyboard jump and
+        //    what pushed the bottom key row outside the input view's bounds, so the
+        //    resize is opt-in and capped per bar state instead of running per frame.
         if (collapseHeight && !unrecognisedRow && sBottomExtra >= 0.0) {
-            CGFloat targetMain = panelHeight + targetBar;
-            CGFloat targetInput = targetMain + sBottomExtra;
+            CGFloat floorHeight = panelHeight + targetBar + 8.0;
+            CGFloat targetInput = panelHeight + targetBar + sBottomExtra;
             CGFloat ceiling = panelHeight + sBarBand + sBottomExtra;
+            if (targetInput < floorHeight) {
+                targetInput = floorHeight;
+            }
             if (targetInput > ceiling) {
                 targetInput = ceiling;
             }
 
-            if (fabs(targetMain - mainHeight) > 1.0) {
-                qingc_wetypebare_setHeight(mainView, targetMain);
+            if (fabs(targetBar - sCorrectionBarState) > 1.0) {
+                sCorrectionBarState = targetBar;
+                sCorrections = 0;
             }
-            // Wait until the appearance animation has reached full height.
             BOOL settled = (inputHeight >= sBaseMainH - 2.0);
             if (settled && fabs(targetInput - inputHeight) > 1.0) {
-                if (sPendingInputTarget > 0.0 && fabs(inputHeight - sPendingInputTarget) > 1.5) {
-                    sContradictions++;
-                }
-                if (sContradictions >= 5) {
-                    sHeightFrozen = YES;
-                    if (!sLoggedHeightFight) {
-                        sLoggedHeightFight = YES;
-                        qingc_wetypebare_writeLog([NSString stringWithFormat:
-                            @"HEIGHT FROZEN: host kept overriding the input height (%.0f), "
-                            @"toolbar stays removed without resize", inputHeight]);
-                    }
-                } else if (!sHeightFrozen) {
+                if (sCorrections < 3) {
                     qingc_wetypebare_setHeight(inputView, targetInput);
-                    sPendingInputTarget = targetInput;
+                    sCorrections++;
                     reclaimed = targetInput - inputHeight;
+                } else if (!sLoggedCorrectionCap) {
+                    sLoggedCorrectionCap = YES;
+                    qingc_wetypebare_writeLog([NSString stringWithFormat:
+                        @"HEIGHT GIVEN UP: WeType keeps setting %.0f (wanted %.0f), "
+                        @"leaving its own height", inputHeight, targetInput]);
                 }
-            } else if (sPendingInputTarget > 0.0 &&
-                       fabs(inputHeight - sPendingInputTarget) <= 1.5) {
-                sContradictions = 0;
             }
         }
     }
