@@ -11,12 +11,14 @@ permissions:
   contents: write
 
 env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
   THEOS: ${{ github.workspace }}/theos-roothide
 
 jobs:
   build:
     name: Build (roothide arm64e)
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     outputs:
       package_version: ${{ steps.bump.outputs.package_version }}
 
@@ -24,26 +26,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld llvm dpkg-dev fakeroot xz-utils perl \
-            git curl ca-certificates libssl-dev zlib1g-dev rsync
-          sudo curl -fsSL -o /usr/local/bin/ldid \
-            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64
-          sudo chmod +x /usr/local/bin/ldid
-          echo "=== versions ==="
-          clang --version | head -1
-          ldid --version 2>&1 | head -1 || true
-          command -v ld64.lld && ld64.lld --version | head -1
-
       - name: Bump Package Version
         id: bump
         run: |
           VERSION="5.2.0-${GITHUB_RUN_NUMBER}"
           echo "Using version: $VERSION"
-          sed -i "s/^Version: .*/Version: ${VERSION}/" control
+          sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
           echo "package_version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Theos (RootHide)
@@ -68,19 +56,10 @@ jobs:
           cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
           ls -1 "$THEOS/sdks"
 
-      - name: Wire Linux toolchain into Theos
+      - name: Install Theos dependencies
         run: |
-          set -euo pipefail
-          BIN="$THEOS/toolchain/linux/iphone/bin"
-          mkdir -p "$BIN"
-          ln -sf "$(command -v clang)"   "$BIN/clang"
-          ln -sf "$(command -v clang++)" "$BIN/clang++"
-          ln -sf "$(command -v ld64.lld)" "$BIN/ld64.lld"
-          ln -sf /usr/local/bin/ldid     "$BIN/ldid"
-          ln -sf "$(command -v llvm-ar)" "$BIN/ar"
-          ln -sf "$(command -v llvm-nm)" "$BIN/nm"
-          ln -sf "$(command -v llvm-strip)" "$BIN/strip"
-          ls -l "$BIN"
+          brew install ldid dpkg xz
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
       - name: Build Package
         run: |
@@ -91,6 +70,14 @@ jobs:
           find ./packages -name "*.deb" -type f
           echo "=== deb info ==="
           for d in ./packages/*.deb; do dpkg-deb -I "$d"; done
+          echo "=== dylib arch ==="
+          for f in $(find ./packages -name "*.deb"); do
+            dpkg-deb -x "$f" /tmp/debx
+            for lib in $(find /tmp/debx -name "*.dylib"); do
+              file "$lib" || true
+              lipo -info "$lib" || true
+            done
+          done
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
