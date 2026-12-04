@@ -19,23 +19,39 @@
 //    ② CFPreferences：winReport / classCensus / loaded / logTail
 //    ③ 文件：11 个候选路径 + syslog
 //
-//  安全边界：零 hook、零 frame 改动、横幅 userInteractionEnabled=NO、
+//  安全边界：零 hook、横幅 userInteractionEnabled=NO、
 //  只 hidden=NO 不 makeKeyAndVisible、不抢 key window。
 //  逃生阀：/var/mobile/qingc_global.off 存在即完全不做事。
+//         /var/mobile/qingc_nofix 存在即只探针、不改宿主 frame。
+//
+//  ── 0.3.0（方案 B）──────────────────────────────────────────────
+//  0.2.1 真机交叉验证出两条恒等式（kbSnap0/1/2 + hostTrace 对齐）：
+//      placeholder高 = host高 − 53
+//      dock按钮y     = host高 − 68
+//  ⇒ 地球/语音那一行固定吃掉 host 底部 53pt，键盘本体（远程占位视图）只占上段。
+//  ⇒ HOSTCONS 实测 host 只有 left/bottom/width 三条约束（priority 1000），
+//     **没有 height**，所以高度是自由变量，改 frame 不触发约束冲突。
+//
+//  本版只回答一个问题：host.frame 改了之后，系统会不会每次布局又顶回去。
+//  做法：dock.hidden=YES + host.h=placeholder.h + host.y=super.h−placeholder.h，
+//  60Hz 复查，不对就改回来；连续 240 帧都被顶回则判定「打架」主动停手。
+//  不画任何新视图 —— 自绘 5 键栏留到 0.3.1，先确认地基能动。
 //
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <stdarg.h>
 #import <unistd.h>
 #import <sys/stat.h>
+#import <string.h>
+#import <math.h>
 
-#define QC_VERSION      @"0.2.1"
+#define QC_VERSION      @"0.3.0"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 #define QC_TAG          @"SB"
 #define QC_PREF_DOMAIN  CFSTR("com.qingc.globalbar")
 #define QC_TICK_MAX     600          // 2s × 600 = 20 分钟，装完一小时之内测都够
-#define QC_BANNER_LINES 15           // 15 行：头部 + HOST + 3 个键盘窗口 ×(1+3) + 3 个普通窗口
+#define QC_BANNER_LINES 17           // 17 行：头部 + HOST + FIX + 3 个键盘窗口 ×(1+3) + 3 个普通窗口
 
 #pragma mark - 环境画像
 
@@ -498,6 +514,9 @@ static BOOL QingcLooksLikeKeyboardWindow(UIWindow *w) {
 static UIWindow *gBadge = nil;
 static UILabel *gBadgeLabel = nil;
 
+// 0.3.0：宿主改写状态，横幅上单独一行显示，一眼能看出「改了没有 / 停没停手」。
+static NSString *gFixState = @"off";
+
 // 把所有窗口压成若干行文本：键盘窗口优先（含它第一层子视图），其余按 level 降序补几条。
 // 头一行固定写版本 + 进程 + 窗口总数 + 键盘窗口数，方便一眼判断"扫描有没有在跑"。
 // BuildReport 通过这两个全局回传「找到的键盘窗口」与「键盘窗口总数」，
@@ -541,13 +560,19 @@ static NSString *QingcBuildReport(NSArray<UIWindow *> *wins) {
     // UP = 在屏幕内（键盘已弹出）；DOWN = 高度 0 或还在屏幕外（键盘已收起）。
     if (gHostView) {
         CGRect wf = QingcWinRect(gHostView);
+        // 0.2.1 这里只判 h>50，于是「y=932 h=243」（键盘在屏幕下方）也被标成 UP。
+        // 本版加一条「底边不越过屏幕底」的条件，跟 hostTrace / dump 的口径统一。
+        CGFloat screenH = [UIScreen mainScreen].bounds.size.height;
+        BOOL up = (wf.size.height > 50.0 &&
+                   wf.origin.y + wf.size.height <= screenH + 1.0);
         [lines addObject:[NSString stringWithFormat:@"HOST %@ y=%.0f h=%.0f %@",
                           NSStringFromClass([gHostView class]),
                           wf.origin.y, wf.size.height,
-                          (wf.size.height > 50.0 ? @"UP" : @"DOWN")]];
+                          up ? @"UP" : @"DOWN"]];
     } else {
         [lines addObject:@"HOST (none)"];
     }
+    [lines addObject:[NSString stringWithFormat:@"FIX %@", gFixState]];
 
     NSUInteger kbShown = 0;
     for (UIWindow *w in kb) {
@@ -640,6 +665,161 @@ static void QingcBadgeShow(NSString *text, UIWindowScene *scene) {
     }
 }
 
+#pragma mark - 宿主改写（0.3.0 · 方案 B）
+
+// 目标：把「地球/语音」那一行（UIKeyboardDockView）彻底藏掉，并把键盘本体压到底，
+// 让按键区贴住屏幕底边。不新增任何视图，只改 UIInputSetHostView 的 frame。
+//
+// 为什么用「placeholder 的高度反推」而不是写死 341−53：
+//   九宫格键盘 host=341、英文键盘 host=373/378，两种差 30 多 pt。
+//   但 placeholder = host − 53 在三个采样点上全部成立，所以
+//       host.h := placeholder.h 且 host.y := super.h − placeholder.h
+//   对任何键盘、任何语言都自适应，不需要记原始高度。
+//
+// 系统每次应用 UIInputViewSetPlacement 都会重设 host.frame，所以用 60Hz 复查。
+// 连续 240 帧（约 4 秒）都在写，说明系统在跟我们逐帧对打，主动停手并落日志。
+
+#define QC_FIX_GIVEUP_FRAMES  240
+#define QC_FIX_MIN_HOST_H     60.0
+#define QC_FIX_MIN_SUPER_H    100.0
+
+static dispatch_source_t gFixTimer = nil;
+static int  gFixWrites = 0;       // 连续写入次数（也就是「被顶回去」的次数）
+static int  gFixStable = 0;       // 连续稳定帧数
+static int  gFixIdle = 0;         // 连续「键盘不在」帧数
+static BOOL gFixGaveUp = NO;
+static BOOL gFixEnabled = YES;
+static NSString *gFixLastKey = nil;
+
+static void QingcFixTimerStop(void);
+
+// 60Hz 里用的查找：走 object_getClassName + strcmp，零字符串分配。
+// （用 NSStringFromClass 每帧会造两个临时 NSString，长期跑对 SpringBoard 不友好。）
+static UIView *QingcChildNamed(UIView *root, const char *cls) {
+    if (!root || !cls) {
+        return nil;
+    }
+    for (UIView *c in root.subviews) {
+        const char *n = object_getClassName(c);
+        if (n && strcmp(n, cls) == 0) {
+            return c;
+        }
+    }
+    return nil;
+}
+
+// 每帧最多做三件事：藏 dock、量 placeholder、必要时写一次 host.frame。
+// 全部命中「无需动作」时只有 2 次子视图遍历 + 4 次数值比较，开销可以忽略。
+static void QingcFixOnce(void) {
+    if (!gFixEnabled || gFixGaveUp || !gFixTimer) {
+        return;
+    }
+    UIView *host = gHostView;
+    if (!host || !host.window) {
+        return;
+    }
+    UIView *sup = host.superview;
+    if (!sup) {
+        return;
+    }
+    CGFloat superH = sup.bounds.size.height;
+    if (superH < QC_FIX_MIN_SUPER_H) {
+        return;
+    }
+
+    // ① 藏掉地球/语音行。系统会在每次 placement 时重新显示它，所以每帧查一次。
+    UIView *dock = QingcChildNamed(host, "UIKeyboardDockView");
+    if (dock && !dock.hidden) {
+        dock.hidden = YES;
+    }
+
+    // ② 用键盘本体的高度反推 host 该有的样子，底边贴屏底。
+    UIView *ph = QingcChildNamed(host, "_UIRemoteKeyboardPlaceholderView");
+    if (!ph) {
+        return;
+    }
+    CGFloat phH = ph.frame.size.height;
+    if (phH < QC_FIX_MIN_HOST_H) {
+        // 键盘不在（占位视图高度归零）。计数到 120 帧（约 2 秒）才停表，
+        // 免得被键盘收起动画中间那几帧骗停；停掉之后由 QingcRefresh 在下次
+        // 键盘弹出时重新拉起。
+        if (++gFixIdle > 120) {
+            gFixIdle = 0;
+            QingcFixTimerStop();
+        }
+        return;
+    }
+    gFixIdle = 0;
+
+    CGRect hf = host.frame;
+    CGFloat wantH = phH;
+    CGFloat wantY = superH - phH;
+    if (fabs(hf.size.height - wantH) < 0.5 && fabs(hf.origin.y - wantY) < 0.5) {
+        // 已就位。这条分支每帧都会走，不能在这里格式化字符串（60Hz 分配会拖慢 SB）。
+        gFixStable++;
+        if (gFixStable == 31) {
+            gFixWrites = 0;
+            gFixState = [NSString stringWithFormat:@"ON-stable h=%.0f y=%.0f ph=%.0f",
+                         wantH, wantY, phH];
+        }
+        return;
+    }
+
+    host.frame = CGRectMake(hf.origin.x, wantY, hf.size.width, wantH);
+    gFixWrites++;
+    gFixStable = 0;
+
+    // 只有第 1 次和每 10 次才碰字符串与偏好域 —— 跟系统打架时这里是每帧都进，
+    // 不能每帧格式化 NSString、更不能每帧 CFPreferencesAppSynchronize。
+    if (gFixWrites == 1 || gFixWrites % 10 == 0) {
+        NSString *key = [NSString stringWithFormat:@"h%.0f y%.0f ph%.0f", wantH, wantY, phH];
+        if (!gFixLastKey || ![gFixLastKey isEqualToString:key]) {
+            gFixLastKey = key;
+            QingcLog(@"DOCKFIX h=%.0f y=%.0f ph=%.0f (was h=%.0f y=%.0f)",
+                     wantH, wantY, phH, hf.size.height, hf.origin.y);
+        }
+        gFixState = [NSString stringWithFormat:@"ON h=%.0f y=%.0f ph=%.0f w=%d",
+                     wantH, wantY, phH, gFixWrites];
+        QingcPrefSetNow(@"dockFix", gFixState);
+    }
+    if (gFixWrites >= QC_FIX_GIVEUP_FRAMES) {
+        gFixGaveUp = YES;
+        gFixState = @"GIVEUP";
+        QingcLog(@"DOCKFIX GIVEUP after %d writes —— 系统逐帧顶回，停手", gFixWrites);
+        QingcPrefSetNow(@"dockFix", @"GIVEUP");
+    }
+}
+
+static void QingcFixTimerStart(void) {
+    if (gFixTimer || gFixGaveUp || !gFixEnabled) {
+        return;
+    }
+    gFixTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                       dispatch_get_main_queue());
+    if (!gFixTimer) {
+        return;
+    }
+    uint64_t iv = NSEC_PER_SEC / 60;
+    dispatch_source_set_timer(gFixTimer, DISPATCH_TIME_NOW, iv, iv / 4);
+    dispatch_source_set_event_handler(gFixTimer, ^{
+        QingcFixOnce();
+    });
+    dispatch_resume(gFixTimer);
+    gFixState = @"starting";
+}
+
+static void QingcFixTimerStop(void) {
+    if (!gFixTimer) {
+        return;
+    }
+    // 先断引用再 cancel：cancel 之后 handler 可能还会跑一拍，
+    // 靠 gFixOnce 开头的 !gFixTimer 判断挡掉，避免操作已释放的 source。
+    dispatch_source_t t = gFixTimer;
+    gFixTimer = nil;
+    dispatch_source_cancel(t);
+    gFixState = @"off";
+}
+
 #pragma mark - 刷新主循环
 
 static int gTick = 0;
@@ -682,15 +862,33 @@ static void QingcRefresh(void) {
     }
     @try {
         NSArray<UIWindow *> *wins = QingcAllWindows();
-        // 先把 host 找出来，BuildReport 和 dump 都要用
-        UIView *host = nil;
-        for (UIWindow *w in wins) {
-            host = QingcFindByClass(w, @"UIInputSetHostView", 0);
-            if (host) {
-                break;
+        // 0.2.1 的取法有坑：原来遍历到「第一个」带 UIInputSetHostView 的窗口就 break，
+        // 但 SpringBoard 里同时挂着 4 个 UITextEffectsWindow，前几个的 host 高度恒为 0，
+        // 真正在屏幕上的那个常排在后头。本版改成取「高度最大」的那个。
+        UIView *host = gHostView;
+        if (!host || !host.window || QingcWinRect(host).size.height < QC_FIX_MIN_HOST_H) {
+            host = nil;
+            CGFloat bestH = -1.0;
+            for (UIWindow *w in wins) {
+                UIView *h = QingcFindByClass(w, @"UIInputSetHostView", 0);
+                if (!h) {
+                    continue;
+                }
+                CGFloat hh = QingcWinRect(h).size.height;
+                if (hh > bestH) {
+                    bestH = hh;
+                    host = h;
+                }
             }
         }
         gHostView = host;
+
+        // 键盘在屏幕上就开 60Hz 复查，收起就停 —— 不在后台空转。
+        if (host && QingcWinRect(host).size.height > QC_FIX_MIN_HOST_H) {
+            QingcFixTimerStart();
+        } else {
+            QingcFixTimerStop();
+        }
         NSString *text = QingcBuildReport(wins);
         UIWindow *kbWin = gKbWindow;
 
@@ -769,6 +967,11 @@ static void QingcInit(void) {
         NSLog(@"[QingcGlobal] disabled by /var/mobile/qingc_global.off");
         return;
     }
+
+    // 只探针不改造：/var/mobile/qingc_nofix 存在时，本版退化成 0.2.1 的行为。
+    gFixEnabled = ![[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/qingc_nofix"];
+    QingcPrefSetNow(@"fixEnabled", gFixEnabled ? @"1" : @"0");
+    QingcLog(@"fixEnabled = %d", (int)gFixEnabled);
 
     QingcLog(@"\n=== QingcGlobal %@ loaded pid=%d %@ ===",
              QC_VERSION, getpid(), QingcWho());

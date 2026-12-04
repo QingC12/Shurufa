@@ -1,5 +1,5 @@
 #!/bin/sh
-# QingcGlobal 0.2.0 装包预置。
+# QingcGlobal 0.3.0 装包预置。
 # 设计原则：把所有「能不能创建 / 有没有权限」的变量一次性消掉，
 # 让剩下的唯一变量就是「dylib 有没有被执行」。
 #
@@ -11,7 +11,7 @@
 #   4) postinst 自己的标记 qingc_postinst.txt —— 跟插件零关系，证明包装进来了
 #   5) 清掉 0.1.5/0.1.6/0.1.7 遗留的 A/B/D/E 四份探针，避免新包旁边还飘着旧横幅
 
-VERSION="0.2.1"
+VERSION="0.3.0"
 PREFS=/var/mobile/Library/Preferences
 DL=/var/jb/Library/MobileSubstrate/DynamicLibraries
 mkdir -p "$PREFS" 2>/dev/null

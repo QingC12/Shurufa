@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.2.1
+Version: 0.3.0
 Architecture: iphoneos-arm64e
-Description: 全局键盘栏 0.2.1。已定位键盘宿主 UIInputSetHostView（SpringBoard 侧的键盘几何真相，含地球/语音 dock）。本版在键盘可见且 y/h 变化时无条件快照完整子树（保留最近 3 份 kbSnap0/1/2），并把 host 的 y/h 实时画在横幅上。零 hook、不改任何 frame。
+Description: 全局键盘栏 0.3.0（方案 B · 宿主布局改写）。隐藏 UIKeyboardDockView（地球/语音行），并以 _UIRemoteKeyboardPlaceholderView 的高度反推 UIInputSetHostView 应有的高度和位置，把按键区压到屏幕底边贴底。host 只有 left/bottom/width 三条约束、没有高度约束，所以改 frame 不与约束冲突；60Hz 复查防止系统每次 placement 顶回，连续 240 帧都被顶回则自动停手并落日志。不新增任何视图。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks
