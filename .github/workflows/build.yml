@@ -65,6 +65,9 @@ jobs:
         run: |
           echo "$THEOS/bin" >> "$GITHUB_PATH"
           export THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes
+          # Windows 上 git 不跟踪可执行位，postinst 到 runner 上是 644，
+          # Theos 打包会以 "bad permissions" 拒绝。构建前显式补一次。
+          chmod +x layout/DEBIAN/postinst 2>/dev/null || true
           sh build.sh roothide
           echo "=== .deb files ==="
           find ./packages -name "*.deb" -type f
