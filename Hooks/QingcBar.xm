@@ -28,6 +28,14 @@
 #define QC_BAR_HEIGHT   44.0
 #define QC_LOG_MAX      32768
 
+// UITextDocumentProxy 只继承 UIKeyInput，编译期看不到 UITextInput 的选区接口。
+// 真机上 proxy 常常额外实现了 selectedTextRange / textInRange:，用本地协议声明去探测，
+// 不构成硬依赖：respondsToSelector 为假就直接走上下文兜底。
+@protocol QCSelectionReader <NSObject>
+- (UITextRange *)selectedTextRange;
+- (NSString *)textInRange:(UITextRange *)range;
+@end
+
 #pragma mark - 日志
 
 static void QingcLog(NSString *fmt, ...) {
@@ -367,11 +375,12 @@ static void QingcRemember(NSString *text) {
         return nil;
     }
     @try {
-        if ([proxy respondsToSelector:@selector(selectedTextRange)] &&
-            [proxy respondsToSelector:@selector(textInRange:)]) {
-            UITextRange *range = [proxy selectedTextRange];
+        id<QCSelectionReader> reader = (id<QCSelectionReader>)(id)proxy;
+        if ([reader respondsToSelector:@selector(selectedTextRange)] &&
+            [reader respondsToSelector:@selector(textInRange:)]) {
+            UITextRange *range = [reader selectedTextRange];
             if (range && ![range isEmpty]) {
-                NSString *s = [proxy textInRange:range];
+                NSString *s = [reader textInRange:range];
                 if (s.length > 0) {
                     return s;
                 }
