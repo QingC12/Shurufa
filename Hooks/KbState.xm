@@ -278,11 +278,18 @@ static void qingc_markInactive(void) {
 
 %ctor {
     @autoreleasepool {
-        qingc_logReset(kLogTag);
+        NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+        NSString *processName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
+
+        // index：证明 filter 命中、dylib 已加载。永不清空。
+        qingc_logLine(@"QingcKbState.index",
+            @"INJECTED pid=%d proc=%@ bundle=%@ root=%@",
+            getpid(), processName, bundleID, qingc_statePath());
+
         qingc_logLine(kLogTag,
-            @"=== QingcKbState loaded pid=%d bundle=%@ bar=%d panel=%d cand=%d ===",
-            getpid(),
-            [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+            @"=== QingcKbState loaded pid=%d proc=%@ bundle=%@ log=%@ state=%@ classes bar=%d panel=%d cand=%d ===",
+            getpid(), processName, bundleID,
+            qingc_logPath(kLogTag), qingc_statePath(),
             NSClassFromString(@"WBTopBar") != Nil ? 1 : 0,
             NSClassFromString(@"WBKeyboardView") != Nil ? 1 : 0,
             NSClassFromString(@"WBCandidateView") != Nil ? 1 : 0);

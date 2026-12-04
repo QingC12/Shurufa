@@ -1,0 +1,16 @@
+#!/bin/sh
+# 预先建好日志目录并放开权限，避免 dylib 在沙盒里自己创建失败。
+set -u
+
+JB=""
+if [ -d /var/jb ]; then
+    JB="/var/jb"
+fi
+
+for d in "$JB/Library/qingc" "$JB/tmp" "/var/mobile/Library/Preferences/qingc"; do
+    [ -n "$d" ] || continue
+    mkdir -p "$d" 2>/dev/null || true
+    chmod 777 "$d" 2>/dev/null || true
+done
+
+exit 0

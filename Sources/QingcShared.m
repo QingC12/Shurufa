@@ -1,108 +1,141 @@
 //
 //  QingcShared.m
 //
+//  路径策略：不再假设某一个目录一定可写。启动时把四个候选目录逐个试写，
+//  能写的全部保留，之后日志与状态文件对每个可写目录各写一份。
+//  读取状态时遍历所有候选路径，取时间戳最新的一份。
+//
+//  原因：roothide 下 /var/jb/tmp 不保证存在；键盘扩展的沙盒又只允许自己的
+//  容器。上一版只写 /var/jb/tmp，写不进去就什么都没留下。
+//
 #import "QingcShared.h"
 #import <sys/stat.h>
 
 static NSString *const kQingcPrefDomain = @"com.qingc.wetypebare";
 static NSString *const kQingcLogTag = @"Qingc";
+static NSString *const kQingcStateName = @"qingc_kb_state.plist";
 
-#pragma mark - Paths
+#pragma mark - Directories
 
-// roothide / rootless 都把真实根挂在 /var/jb 下；rootful 直接用 /tmp。
-// 只判断 /var/jb 是否存在，不去猜具体子目录，避免打包路径变化后写不进去。
-static NSString *qingc_jbRoot(void) {
-    static NSString *root = nil;
-    if (root) {
-        return root;
-    }
+// 顺序即优先级：第一个是给用户看的（Filza 里最好找），最后一个是必然可写的兜底。
+static NSArray<NSString *> *qingc_candidateDirs(void) {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+
+    // 1. /var/mobile/Library/Preferences/qingc —— Filza 默认就能进，不藏在容器 UUID 里。
+    [dirs addObject:@"/var/mobile/Library/Preferences/qingc"];
+
+    // 2. roothide 的 jbroot 内部。安装脚本会预先建好并 chmod 777，
+    //    沙盒对 /var/jb 有例外，所以这条是实际上的主力。
     if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb"]) {
-        root = @"/var/jb";
-    } else {
-        root = @"";
+        [dirs addObject:@"/var/jb/Library/qingc"];
+        [dirs addObject:@"/var/jb/tmp"];
+        [dirs addObject:@"/var/jb/var/tmp"];
     }
-    return root;
+
+    // 3. 真机 /tmp。
+    [dirs addObject:@"/tmp"];
+
+    // 4. 进程沙盒 tmp。任何情况下都可写，只是路径带 UUID。
+    NSString *sandboxTmp = NSTemporaryDirectory();
+    if (sandboxTmp.length > 0 && ![sandboxTmp isEqualToString:@"/tmp/"]) {
+        [dirs addObject:[sandboxTmp stringByStandardizingPath]];
+    }
+    return dirs;
 }
 
-static NSString *qingc_tmpDir(void) {
-    static NSString *dir = nil;
-    if (dir) {
-        return dir;
+static BOOL qingc_prepareDir(NSString *dir) {
+    if (dir.length == 0) {
+        return NO;
     }
-    NSString *root = qingc_jbRoot();
-    NSString *candidate = root.length ? [root stringByAppendingPathComponent:@"tmp"] : @"/tmp";
     NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:candidate]) {
-        [fm createDirectoryAtPath:candidate
-      withIntermediateDirectories:YES
-                       attributes:@{NSFilePosixPermissions: @(0777)}
-                            error:NULL];
+    BOOL isDirectory = NO;
+    if ([fm fileExistsAtPath:dir isDirectory:&isDirectory]) {
+        if (!isDirectory) {
+            return NO;
+        }
+    } else if (![fm createDirectoryAtPath:dir
+              withIntermediateDirectories:YES
+                               attributes:@{NSFilePosixPermissions: @(0777)}
+                                    error:NULL]) {
+        return NO;
     }
-    dir = candidate;
-    return dir;
+    chmod(dir.fileSystemRepresentation, 0777);
+
+    // 真写一次才算可写：沙盒会在 create 成功之后才拒绝实际写入。
+    NSString *probe = [dir stringByAppendingPathComponent:@".qingc_probe"];
+    NSData *payload = [@"ok" dataUsingEncoding:NSUTF8StringEncoding];
+    if (![payload writeToFile:probe atomically:YES]) {
+        return NO;
+    }
+    [fm removeItemAtPath:probe error:NULL];
+    return YES;
+}
+
+// 缓存 5 秒：太短会反复试写，太长会错过沙盒状态变化。
+static NSArray<NSString *> *sWritableDirs = nil;
+static CFAbsoluteTime sWritableDirsAt = 0.0;
+
+static NSArray<NSString *> *qingc_writableDirs(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sWritableDirs.count > 0 && now - sWritableDirsAt < 5.0) {
+        return sWritableDirs;
+    }
+    NSMutableArray<NSString *> *writable = [NSMutableArray array];
+    for (NSString *dir in qingc_candidateDirs()) {
+        if (qingc_prepareDir(dir)) {
+            [writable addObject:dir];
+        }
+    }
+    sWritableDirs = writable;
+    sWritableDirsAt = now;
+    return writable;
 }
 
 NSString *qingc_statePath(void) {
-    return [qingc_tmpDir() stringByAppendingPathComponent:@"qingc_kb_state.plist"];
+    NSString *dir = qingc_writableDirs().firstObject;
+    if (dir.length == 0) {
+        dir = NSTemporaryDirectory();
+    }
+    return [dir stringByAppendingPathComponent:kQingcStateName];
+}
+
+/// 日志留在一个可写目录里；找不到可写目录时也给个确定路径，便于排查。
+static NSString *qingc_primaryLogDir(void) {
+    NSString *dir = qingc_writableDirs().firstObject;
+    return dir.length ? dir : NSTemporaryDirectory();
 }
 
 NSString *qingc_logPath(NSString *tag) {
     NSString *name = tag.length ? tag : kQingcLogTag;
-    return [qingc_tmpDir() stringByAppendingPathComponent:
+    return [qingc_primaryLogDir() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"%@.log", name]];
 }
 
-#pragma mark - State channel
+#pragma mark - File helpers
 
-void qingc_stateWrite(NSDictionary *state) {
-    if (!state) {
-        return;
-    }
-    NSString *path = qingc_statePath();
-    // 原子写：先写临时文件再 rename，宿主侧不会读到半截 plist。
-    if (![state writeToFile:path atomically:YES]) {
-        // 落到非原子写再试一次；roothide 下偶尔 rename 被拦。
-        [state writeToFile:path atomically:NO];
-    }
+static void qingc_touchPermissions(NSString *path) {
     chmod(path.fileSystemRepresentation, 0644);
 }
 
-NSDictionary *qingc_stateRead(void) {
-    NSString *path = qingc_statePath();
-    for (NSInteger i = 0; i < 3; i++) {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
-        if (dict) {
-            return dict;
-        }
-        // 对方正在 rename：短暂让出 CPU 再读。
-        usleep(2000);
+static void qingc_overwrite(NSString *path, NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if ([data writeToFile:path atomically:YES]) {
+        qingc_touchPermissions(path);
+        return;
     }
-    return nil;
+    [data writeToFile:path atomically:NO];
+    qingc_touchPermissions(path);
 }
 
-#pragma mark - Logging
-
-static NSDateFormatter *qingc_logFormatter(void) {
-    static NSDateFormatter *fmt = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.dateFormat = @"HH:mm:ss.SSS";
-    });
-    return fmt;
-}
-
-static void qingc_append(NSString *path, NSString *text) {
+static void qingc_appendFile(NSString *path, NSString *text) {
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:path]) {
-        [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        chmod(path.fileSystemRepresentation, 0644);
+        qingc_overwrite(path, text);
         return;
     }
     NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
     if ([attrs[NSFileSize] unsignedLongLongValue] > 512ULL * 1024ULL) {
-        [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        chmod(path.fileSystemRepresentation, 0644);
+        qingc_overwrite(path, text);
         return;
     }
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
@@ -117,20 +150,89 @@ static void qingc_append(NSString *path, NSString *text) {
     }
 }
 
+#pragma mark - State channel
+
+void qingc_stateWrite(NSDictionary *state) {
+    if (!state) {
+        return;
+    }
+    // 必须是 plist 格式：对端用 dictionaryWithContentsOfFile: 读，
+    // NSKeyedArchiver 归档它读不出来。
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:state
+                                                              format:NSPropertyListXMLFormat_v1_0
+                                                             options:0
+                                                               error:NULL];
+    for (NSString *dir in qingc_writableDirs()) {
+        NSString *path = [dir stringByAppendingPathComponent:kQingcStateName];
+        BOOL ok = NO;
+        if (data) {
+            ok = [data writeToFile:path atomically:YES];
+            if (!ok) {
+                ok = [data writeToFile:path atomically:NO];
+            }
+        }
+        if (!ok) {
+            [state writeToFile:path atomically:YES];
+        }
+        qingc_touchPermissions(path);
+    }
+}
+
+NSDictionary *qingc_stateRead(void) {
+    NSDictionary *best = nil;
+    NSTimeInterval bestStamp = 0.0;
+    for (NSString *dir in qingc_candidateDirs()) {
+        NSString *path = [dir stringByAppendingPathComponent:kQingcStateName];
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (![dict isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSTimeInterval stamp = [dict[@"ts"] doubleValue];
+        if (!best || stamp > bestStamp) {
+            best = dict;
+            bestStamp = stamp;
+        }
+    }
+    return best;
+}
+
+#pragma mark - Logging
+
+static NSDateFormatter *qingc_logFormatter(void) {
+    static NSDateFormatter *formatter = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss.SSS";
+    });
+    return formatter;
+}
+
 void qingc_logLine(NSString *tag, NSString *format, ...) {
     va_list args;
     va_start(args, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
+
     NSString *line = [NSString stringWithFormat:@"%@ %@\n",
                       [qingc_logFormatter() stringFromDate:[NSDate date]], message];
-    qingc_append(qingc_logPath(tag), line);
+    NSString *name = [NSString stringWithFormat:@"%@.log", tag.length ? tag : kQingcLogTag];
+
+    NSArray<NSString *> *dirs = qingc_writableDirs();
+    for (NSString *dir in dirs) {
+        qingc_appendFile([dir stringByAppendingPathComponent:name], line);
+    }
+    // 全部目录都不可写时的最后一条退路：syslog。
+    if (dirs.count == 0) {
+        NSLog(@"[Qingc] %@", message);
+    }
 }
 
 void qingc_logReset(NSString *tag) {
-    NSString *path = qingc_logPath(tag);
-    [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    chmod(path.fileSystemRepresentation, 0644);
+    NSString *name = [NSString stringWithFormat:@"%@.log", tag.length ? tag : kQingcLogTag];
+    for (NSString *dir in qingc_writableDirs()) {
+        qingc_overwrite([dir stringByAppendingPathComponent:name], @"");
+    }
 }
 
 #pragma mark - Preferences

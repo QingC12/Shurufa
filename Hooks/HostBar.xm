@@ -12,7 +12,9 @@
 #import <math.h>
 #import "QingcShared.h"
 
-static NSString *const kLogTag = @"QingcHostBar";
+// 无 filter 的包会被注入到很多进程，每个进程单独一份详细日志，
+// 否则互相 reset 会把彼此的记录清掉。
+static NSString *sHostLogTag = @"QingcHostBar";
 
 #pragma mark - Window access
 
@@ -170,7 +172,7 @@ static void qingc_scan(void) {
     if (!state) {
         if (now - sLastLog > 5.0) {
             sLastLog = now;
-            qingc_logLine(kLogTag, @"HOST no state file (%@)", qingc_statePath());
+            qingc_logLine(sHostLogTag, @"HOST no state file (%@)", qingc_statePath());
         }
         return;
     }
@@ -184,7 +186,7 @@ static void qingc_scan(void) {
     if (!qingc_adoptHostedWindow(windows)) {
         if (now - sLastLog > 2.0) {
             sLastLog = now;
-            qingc_logLine(kLogTag, @"HOST keyboard frame unknown (windows=%lu)",
+            qingc_logLine(sHostLogTag, @"HOST keyboard frame unknown (windows=%lu)",
                           (unsigned long)windows.count);
         }
         return;
@@ -249,12 +251,12 @@ static void qingc_scan(void) {
     double offset = qingc_prefDouble(@"autoPlaceOffset", 0.0);
     if (!autoPlace) {
         [report appendString:@"\n    MODE probe (autoPlace=NO, nothing moved)"];
-        qingc_logLine(kLogTag, @"%@", report);
+        qingc_logLine(sHostLogTag, @"%@", report);
         return;
     }
     if (!best) {
         [report appendString:@"\n    MODE place requested but no bar to move"];
-        qingc_logLine(kLogTag, @"%@", report);
+        qingc_logLine(sHostLogTag, @"%@", report);
         return;
     }
 
@@ -271,26 +273,36 @@ static void qingc_scan(void) {
         [report appendFormat:@"\n    RESET x%ld (host rewrote frame back to y=%.0f)",
          (long)sResetCount, CGRectGetMinY(best.frame)];
     }
-    qingc_logLine(kLogTag, @"%@", report);
+    qingc_logLine(sHostLogTag, @"%@", report);
 }
 
 #pragma mark - Entry
 
 %ctor {
     @autoreleasepool {
+        NSString *processName = [[NSProcessInfo processInfo] processName] ?: @"unknown";
+        NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+
+        // index 日志：每个被注入的进程都追加一行，永不清空。
+        // 只要这个文件里出现任意一行，就证明 plist 的 filter 生效、dylib 真的加载了。
+        qingc_logLine(@"QingcHostBar.index",
+            @"INJECTED pid=%d proc=%@ bundle=%@ root=%@",
+            getpid(), processName, bundleID, qingc_statePath());
+
+        sHostLogTag = [NSString stringWithFormat:@"QingcHostBar-%@", processName];
+
         // 只做一件事，绝不能拖慢任何进程：判定不是常规 App 宿主就直接返回。
         if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]) {
+            qingc_logLine(sHostLogTag, @"skip: appex process");
             return;
         }
         if (!NSClassFromString(@"UIApplication") || !NSClassFromString(@"UIWindow")) {
+            qingc_logLine(sHostLogTag, @"skip: no UIKit app host");
             return;
         }
 
-        qingc_logReset(kLogTag);
-        qingc_logLine(kLogTag, @"=== QingcHostBar loaded pid=%d bundle=%@ state=%@ ===",
-                      getpid(),
-                      [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-                      qingc_statePath());
+        qingc_logLine(sHostLogTag, @"=== host pid=%d proc=%@ bundle=%@ state=%@ ===",
+                      getpid(), processName, bundleID, qingc_statePath());
 
         dispatch_async(dispatch_get_main_queue(), ^{
             qingc_observeKeyboard();
