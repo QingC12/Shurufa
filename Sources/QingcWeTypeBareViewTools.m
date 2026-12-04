@@ -2,6 +2,7 @@
 #import "QingcWeTypeBarePaths.h"
 #import "QingcWeTypeBareConfig.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <mach-o/dyld.h>
 #import <math.h>
 #import <string.h>
@@ -133,6 +134,27 @@ void qingc_wetypebare_dumpWithWindow(UIView *view, NSString *reason) {
         qingc_wetypebare_dumpRoot(window, 8,
             [NSString stringWithFormat:@"window (%@)", NSStringFromClass([window class])]);
     }
+}
+
+#pragma mark - Window enumeration
+
+// Every window reachable from the keyboard process. UIWindowScene is public and
+// available in app extensions, which is what a keyboard extension is; a bar that
+// lives in its own window still belongs to the same scene.
+static NSArray<UIWindow *> *qingc_wetypebare_allWindows(UIWindow *keyboardWindow) {
+    NSMutableArray<UIWindow *> *result = [NSMutableArray array];
+    if (keyboardWindow) {
+        [result addObject:keyboardWindow];
+    }
+    UIWindowScene *scene = keyboardWindow.windowScene;
+    if (scene) {
+        for (UIWindow *window in scene.windows) {
+            if (window && ![result containsObject:window]) {
+                [result addObject:window];
+            }
+        }
+    }
+    return result;
 }
 
 #pragma mark - Class name helpers
@@ -325,27 +347,40 @@ static void qingc_wetypebare_isolateCandidateList(UIView *candidateView) {
 
 #pragma mark - Toolbar removal
 
-// Geometry of the untouched keyboard, captured once per orientation. WeType
-// animates its height while the keyboard appears, so only the tallest values are
-// trustworthy; the difference between them is the constant bottom margin.
 static CGFloat sWidthHint = 0.0;
-static CGFloat sBarBand = 0.0;
-static CGFloat sBaseInputH = 0.0;
-static CGFloat sBaseMainH = 0.0;
-static CGFloat sBottomExtra = -1.0;
+static CGFloat sBarBand = 0.0;          // pure toolbar height (56 on this device)
 
 static NSString *sLastSummary = nil;
 static BOOL sLoggedNoBar = NO;
 static BOOL sDumpedTyping = NO;
 static BOOL sDumpedInitial = NO;
-
-// Resizing the containers is opt-in. WeType recomputes them on its own when the
-// bar height changes (device log: main 280 -> 269 right after the bar collapsed),
-// so the corrections are capped per bar state: converge or stop, never ping-pong.
-static CGFloat sCorrectionBarState = -1.0;
-static NSInteger sCorrections = 0;
-static BOOL sLoggedCorrectionCap = NO;
 static BOOL sLoggedOldPackage = NO;
+
+// Settling: WeType animates its height while the keyboard appears (device log:
+// input 232 -> 280 -> 325 -> 361 in one session). Acting on those frames is what
+// left the symbol column half laid out and made the keyboard look like it
+// flickered, so a geometry has to be seen twice, at least 40 ms apart, before it
+// is touched.
+static NSString *sPendingSignature = nil;
+static CFAbsoluteTime sPendingSince = 0.0;
+
+// Windows other than the hosted keyboard window: a third-party keyboard bar
+// (SquidExtender) lives in its own window, which is why it never shows up in the
+// input view's tree.
+static BOOL sProbedWindows = NO;
+static UIWindow *sExtenderWindow = nil;
+static CGFloat sExtenderHeight = 0.0;
+static CGFloat sExtenderOriginalY = 0.0;
+static BOOL sExtenderMoved = NO;
+
+// The keyboard animates in during the first second of a session. Frames from
+// that window are only acted on once they repeat, which is what keeps the symbol
+// column from being frozen half laid out.
+static CFAbsoluteTime sSessionStart = 0.0;
+
+void qingc_wetypebare_beginSession(void) {
+    sSessionStart = CFAbsoluteTimeGetCurrent();
+}
 
 static void qingc_wetypebare_setHeight(UIView *view, CGFloat height) {
     if (!view || !isfinite(height) || height < 0.0) {
@@ -377,6 +412,104 @@ static const char *qingc_wetypebare_foreignCopy(void) {
     return NULL;
 }
 
+// A layout is trustworthy only when the pieces agree: the key panel hangs right
+// under the bar, the input view is exactly as tall as its content view, and the
+// container is not shorter than bar + panel. Anything else is an animation frame.
+static BOOL qingc_wetypebare_geometrySettled(CGFloat barHeight, CGFloat panelY,
+                                             CGFloat panelHeight, CGFloat mainHeight,
+                                             CGFloat inputHeight) {
+    if (fabs(panelY - barHeight) > 2.0) {
+        return NO;
+    }
+    if (fabs(inputHeight - mainHeight) > 2.0) {
+        return NO;
+    }
+    if (mainHeight + 2.0 < barHeight + panelHeight) {
+        return NO;
+    }
+    return YES;
+}
+
+// Some third-party keyboards add their shortcut bar in a second window of this
+// process (it is absent from the hosted window's tree). Probe once, log every
+// window so the answer is on record either way, and remember the candidate.
+static void qingc_wetypebare_probeWindows(UIWindow *keyboardWindow) {
+    if (sProbedWindows || !keyboardWindow) {
+        return;
+    }
+    sProbedWindows = YES;
+
+    NSArray<UIWindow *> *windows = qingc_wetypebare_allWindows(keyboardWindow);
+    NSMutableString *report = [NSMutableString stringWithFormat:
+        @"WINDOWS count=%lu keyboard=%@ frame=(%.0f,%.0f,%.0f,%.0f) level=%.0f",
+        (unsigned long)windows.count, NSStringFromClass([keyboardWindow class]),
+        keyboardWindow.frame.origin.x, keyboardWindow.frame.origin.y,
+        keyboardWindow.frame.size.width, keyboardWindow.frame.size.height,
+        keyboardWindow.windowLevel];
+    CGFloat keyboardWidth = keyboardWindow.bounds.size.width;
+    CGFloat keyboardTop = CGRectGetMinY(keyboardWindow.frame);
+    UIWindow *looseCandidate = nil;
+
+    for (UIWindow *window in windows) {
+        CGRect frame = window.frame;
+        [report appendFormat:@"\n  %@ frame=(%.0f,%.0f,%.0f,%.0f) level=%.0f hidden=%d alpha=%.2f views=%lu",
+            NSStringFromClass([window class]),
+            frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+            window.windowLevel, window.hidden ? 1 : 0, window.alpha,
+            (unsigned long)window.subviews.count];
+        if (window == keyboardWindow || window.hidden || window.alpha < 0.05) {
+            continue;
+        }
+        // A shortcut bar is a wide, shallow strip.
+        if (frame.size.height < 24.0 || frame.size.height > 88.0) {
+            continue;
+        }
+        if (frame.size.width < keyboardWidth * 0.5) {
+            continue;
+        }
+        if (!looseCandidate) {
+            looseCandidate = window;
+        }
+        // Never touch a system window: only strips that are not named like the
+        // keyboard, the text effects layer or the status bar are considered.
+        if (qingc_wetypebare_classHas(window, "Keyboard") ||
+            qingc_wetypebare_classHas(window, "TextEffects") ||
+            qingc_wetypebare_classHas(window, "StatusBar") ||
+            qingc_wetypebare_classHas(window, "Remote")) {
+            continue;
+        }
+        // Strict: the strip must sit directly above the keyboard window, which is
+        // where a bar that cannot live inside the keyboard ends up.
+        if (!sExtenderWindow && CGRectGetMaxY(frame) <= keyboardTop + 2.0) {
+            sExtenderWindow = window;
+            sExtenderHeight = frame.size.height;
+            sExtenderOriginalY = frame.origin.y;
+        }
+    }
+    qingc_wetypebare_writeLog(report);
+
+    if (sExtenderWindow) {
+        qingc_wetypebare_writeLog([NSString stringWithFormat:
+            @"EXTENDER window above keyboard: %@ frame=(%.0f,%.0f,%.0f,%.0f) level=%.0f h=%.0f",
+            NSStringFromClass([sExtenderWindow class]),
+            sExtenderWindow.frame.origin.x, sExtenderWindow.frame.origin.y,
+            sExtenderWindow.frame.size.width, sExtenderWindow.frame.size.height,
+            sExtenderWindow.windowLevel, sExtenderHeight]);
+        qingc_wetypebare_dumpRoot(sExtenderWindow, 4, @"extender window tree");
+    } else if (looseCandidate) {
+        qingc_wetypebare_writeLog([NSString stringWithFormat:
+            @"EXTENDER window found but not above the keyboard: %@ frame=(%.0f,%.0f,%.0f,%.0f); "
+            @"leaving it alone",
+            NSStringFromClass([looseCandidate class]),
+            looseCandidate.frame.origin.x, looseCandidate.frame.origin.y,
+            looseCandidate.frame.size.width, looseCandidate.frame.size.height]);
+        qingc_wetypebare_dumpRoot(looseCandidate, 3, @"extender candidate tree");
+    } else {
+        qingc_wetypebare_writeLog(@"EXTENDER window: none in this process "
+                                  @"(bar is drawn by the host app; it cannot be moved from here)");
+    }
+}
+
 CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     if (!inputView) {
         return 0.0;
@@ -390,14 +523,9 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         return 0.0;
     }
     BOOL keepCandidates = qingc_wetypebare_flag(config, @"keepCandidates", YES);
-    // The container resize stays enabled but is capped: WeType already computes the
-    // same target on its own, so one correction is normally enough, and giving up
-    // after three keeps a hostile layout from turning into a visible loop.
-    BOOL collapseHeight = qingc_wetypebare_flag(config, @"collapseHeight", YES);
     BOOL hideExtras = qingc_wetypebare_flag(config, @"hideExtraButtons", YES);
+    BOOL relocateExtender = qingc_wetypebare_flag(config, @"relocateExtender", YES);
 
-    // Two copies of this tweak in one process fight over the same views; the older
-    // one hides the candidate list, which shows up as "candidates vanish".
     if (!sLoggedOldPackage) {
         const char *foreign = qingc_wetypebare_foreignCopy();
         if (foreign) {
@@ -438,9 +566,6 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     CGFloat mainHeight = mainView.frame.size.height;
     CGFloat inputHeight = inputView.bounds.size.height;
 
-    // A zero-height bar is our own collapsed state and must stay processable, but
-    // a zero-height bar before any baseline was seen means the layout is still
-    // being built.
     if (keyPanel.frame.size.width < viewWidth * 0.5 ||
         (barHeight < 8.0 && sBarBand <= 0.0)) {
         return 0.0;
@@ -450,12 +575,40 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     if (fabs(viewWidth - sWidthHint) > 1.0) {
         sWidthHint = viewWidth;
         sBarBand = 0.0;
-        sBaseInputH = 0.0;
-        sBaseMainH = 0.0;
-        sBottomExtra = -1.0;
+        sPendingSignature = nil;
     }
 
-    // 2. What does the bar still have to show? Candidate words, if any.
+    qingc_wetypebare_probeWindows(inputView.window);
+
+    // 2. Only act on a settled layout. During the appearance animation a frame has
+    //    to repeat before it is trusted; afterwards WeType only produces an
+    //    unsettled frame when it is resizing for a candidate row, which is handled
+    //    on the next settled pass.
+    NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%.0f|%.0f",
+        barHeight, panelY, mainHeight, inputHeight];
+    BOOL settled = qingc_wetypebare_geometrySettled(barHeight, panelY, panelHeight,
+                                                    mainHeight, inputHeight);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sSessionStart <= 0.0) {
+        sSessionStart = now;
+    }
+    BOOL warming = (now - sSessionStart < 1.5);
+    if (!settled) {
+        sPendingSignature = nil;
+        return 0.0;
+    }
+    if (warming) {
+        if (![signature isEqualToString:sPendingSignature]) {
+            sPendingSignature = [signature copy];
+            sPendingSince = now;
+            return 0.0;
+        }
+        if (now - sPendingSince < 0.04) {
+            return 0.0;
+        }
+    }
+
+    // 3. What does the bar still have to show? Candidate words, if any.
     UIView *candidateView = qingc_wetypebare_findView(topBar, "Candidate", 3);
     if (!candidateView) {
         candidateView = qingc_wetypebare_findCandidateView(mainView);
@@ -481,12 +634,9 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
                              candidateView.frame.size.height > 4.0);
     CGFloat candidateHeight = candidateVisible ? candidateView.frame.size.height : 0.0;
 
-    // The pure toolbar row is the shortest bar ever seen without candidate text.
     if (barHeight >= 8.0 && textBarHeight < 1.0 && !candidateVisible) {
         sBarBand = (sBarBand <= 0.0) ? barHeight : MIN(sBarBand, barHeight);
     }
-    // The bar grew but nothing inside carries text: WeType is showing a row this
-    // tweak does not recognise. Keep its own height rather than clip the content.
     BOOL unrecognisedRow = (sBarBand > 0.0 && barHeight > sBarBand + 4.0 &&
                             textBarHeight < 1.0 && !candidateVisible);
 
@@ -500,7 +650,7 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         qingc_wetypebare_dumpHierarchyForView(inputView);
     }
 
-    // 3. Kill the chrome: icon strip, branding button, emoji shortcut, tip bubble.
+    // 4. Kill the chrome: icon strip, branding button, emoji shortcut, tip bubble.
     if (hideExtras) {
         for (UIView *child in topBar.subviews) {
             if (child == candidateView || child == textChild) {
@@ -524,18 +674,7 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         qingc_wetypebare_isolateCandidateList(candidateView);
     }
 
-    // 4. A clean layout is the only one safe to reflow: the key panel sits right
-    //    under the bar and the container has no slack. Anything else is a
-    //    transition frame, and reflowing those is what made the keyboard flicker.
-    BOOL untouched = (fabs(panelY - barHeight) <= 2.0);
-    if (untouched) {
-        sBaseInputH = MAX(sBaseInputH, inputHeight);
-        sBaseMainH = MAX(sBaseMainH, mainHeight);
-        if (sBaseInputH > sBaseMainH + 8.0) {
-            sBottomExtra = sBaseInputH - sBaseMainH;
-        }
-    }
-
+    // 5. The bar keeps only what it must show: the candidate row, or nothing.
     CGFloat targetBar = 0.0;
     if (keepCandidates) {
         targetBar = MAX(textBarHeight, candidateHeight);
@@ -544,18 +683,51 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         targetBar = barHeight;
     }
 
-    CGFloat reclaimed = 0.0;
-    if (untouched) {
-        topBar.clipsToBounds = YES;
+    // 6. Reflow inside the container. No height is written on the input view or on
+    //    WBMainInputView any more: WeType owns them, and every write was answered
+    //    with its own value (device log: we asked 280, it restored 325), which is
+    //    what made the keyboard jump and pushed the bottom key row out of bounds.
+    topBar.clipsToBounds = (targetBar <= 0.5);
+    if (!unrecognisedRow) {
         qingc_wetypebare_setHeight(topBar, targetBar);
 
-        if (!unrecognisedRow && fabs(panelY - targetBar) > 0.5) {
-            CGRect frame = keyPanel.frame;
-            frame.origin.y = targetBar;
-            keyPanel.frame = frame;
-            panelY = targetBar;
+        CGFloat wantedPanelY = targetBar;
+        if (relocateExtender && sExtenderWindow) {
+            CGFloat slack = mainHeight - targetBar - panelHeight;
+            BOOL fits = (targetBar <= 0.5 && slack >= sExtenderHeight - 2.0);
+            CGRect windowFrame = sExtenderWindow.frame;
+            if (fits) {
+                // Park the shortcut bar in the space WeType's toolbar used to take
+                // and drop the keys under it; nothing else changes size.
+                CGFloat wantedY = inputView.window.frame.origin.y + targetBar;
+                if (fabs(windowFrame.origin.y - wantedY) > 1.0) {
+                    windowFrame.origin.y = wantedY;
+                    sExtenderWindow.frame = windowFrame;
+                    sExtenderMoved = YES;
+                    qingc_wetypebare_writeLog([NSString stringWithFormat:
+                        @"EXTENDER moved into keyboard: y %.0f -> %.0f h=%.0f",
+                        sExtenderOriginalY, wantedY, sExtenderHeight]);
+                }
+                wantedPanelY = targetBar + sExtenderHeight;
+            } else if (sExtenderMoved) {
+                // A candidate row leaves no room under it, so the bar goes back
+                // above the keyboard rather than covering the words.
+                if (fabs(windowFrame.origin.y - sExtenderOriginalY) > 1.0) {
+                    windowFrame.origin.y = sExtenderOriginalY;
+                    sExtenderWindow.frame = windowFrame;
+                    qingc_wetypebare_writeLog([NSString stringWithFormat:
+                        @"EXTENDER returned above keyboard: y -> %.0f", sExtenderOriginalY]);
+                }
+                sExtenderMoved = NO;
+            }
         }
-        if (textChild && !unrecognisedRow && fabs(textChild.frame.origin.y) > 0.5) {
+        if (fabs(panelY - wantedPanelY) > 0.5) {
+            CGRect frame = keyPanel.frame;
+            frame.origin.y = wantedPanelY;
+            keyPanel.frame = frame;
+            panelY = wantedPanelY;
+        }
+        if (textChild && fabs(textChild.frame.origin.y) > 0.5) {
             CGRect frame = textChild.frame;
             frame.origin.y = 0.0;
             textChild.frame = frame;
@@ -565,56 +737,20 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
             frame.origin.y = 0.0;
             candidateView.frame = frame;
         }
-
-        // 5. WeType reacts to the bar height by itself: the device log shows it
-        //    recomputing the container (main 280 -> 269) right after the bar
-        //    collapsed. Fighting that every pass is what made the keyboard jump and
-        //    what pushed the bottom key row outside the input view's bounds, so the
-        //    resize is opt-in and capped per bar state instead of running per frame.
-        if (collapseHeight && !unrecognisedRow && sBottomExtra >= 0.0) {
-            CGFloat floorHeight = panelHeight + targetBar + 8.0;
-            CGFloat targetInput = panelHeight + targetBar + sBottomExtra;
-            CGFloat ceiling = panelHeight + sBarBand + sBottomExtra;
-            if (targetInput < floorHeight) {
-                targetInput = floorHeight;
-            }
-            if (targetInput > ceiling) {
-                targetInput = ceiling;
-            }
-
-            if (fabs(targetBar - sCorrectionBarState) > 1.0) {
-                sCorrectionBarState = targetBar;
-                sCorrections = 0;
-            }
-            BOOL settled = (inputHeight >= sBaseMainH - 2.0);
-            if (settled && fabs(targetInput - inputHeight) > 1.0) {
-                if (sCorrections < 3) {
-                    qingc_wetypebare_setHeight(inputView, targetInput);
-                    sCorrections++;
-                    reclaimed = targetInput - inputHeight;
-                } else if (!sLoggedCorrectionCap) {
-                    sLoggedCorrectionCap = YES;
-                    qingc_wetypebare_writeLog([NSString stringWithFormat:
-                        @"HEIGHT GIVEN UP: WeType keeps setting %.0f (wanted %.0f), "
-                        @"leaving its own height", inputHeight, targetInput]);
-                }
-            }
-        }
     }
 
-    // 6. Log only on state change; layout fires many times per keystroke.
+    // 7. Log only on state change; layout fires many times per keystroke.
     NSString *summary = [NSString stringWithFormat:
-        @"APPLY bar=%.0f->%.0f text=%.0f cand=%d/%.0f panel=%.0f y=%.0f->%.0f "
-        @"main=%.0f->%.0f input=%.0f->%.0f extra=%.0f base=%.0f/%.0f clean=%d",
+        @"APPLY bar=%.0f->%.0f text=%.0f cand=%d/%.0f panel=%.0f y=%.0f main=%.0f "
+        @"input=%.0f ext=%d/%.0f slack=%.0f",
         barHeight, targetBar, textBarHeight,
         candidateVisible ? 1 : 0, candidateHeight,
-        panelHeight, panelY, targetBar,
-        mainHeight, mainView.frame.size.height,
-        inputHeight, inputView.bounds.size.height,
-        sBottomExtra, sBaseInputH, sBaseMainH, untouched ? 1 : 0];
+        panelHeight, panelY, mainHeight, inputHeight,
+        sExtenderWindow ? 1 : 0, sExtenderHeight,
+        mainHeight - targetBar - panelHeight];
     if (![summary isEqualToString:sLastSummary]) {
         sLastSummary = [summary copy];
         qingc_wetypebare_writeLog(summary);
     }
-    return reclaimed;
+    return 0.0;
 }

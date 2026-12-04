@@ -19,6 +19,11 @@ void qingc_wetypebare_dumpHierarchyForView(UIView *rootView);
 // keyboard, which is not reachable from the input view alone.
 void qingc_wetypebare_dumpWithWindow(UIView *view, NSString *reason);
 
+// Marks the start of a keyboard session. Layout frames of the appearance
+// animation are only acted on once they repeat, so the tweak needs to know when
+// a session began.
+void qingc_wetypebare_beginSession(void);
+
 // Removes the whole top bar (the icon strip row) from the WeChat keyboard and
 // reflows the layout so the key panel moves up to the top edge of the keyboard.
 // Returns the height in points removed from the keyboard (negative when the

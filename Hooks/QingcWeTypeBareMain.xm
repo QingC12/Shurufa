@@ -64,6 +64,7 @@ static UIView *qingc_wetypebare_inputViewAncestor(UIView *view) {
     if (!qingc_wetypebare_enabled()) {
         return;
     }
+    qingc_wetypebare_beginSession();
     qingc_wetypebare_applyToController(self);
     qingc_wetypebare_scheduleRetries(self);
 }
