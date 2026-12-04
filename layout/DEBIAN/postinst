@@ -11,7 +11,7 @@
 #   4) postinst 自己的标记 qingc_postinst.txt —— 跟插件零关系，证明包装进来了
 #   5) 清掉 0.1.5/0.1.6/0.1.7 遗留的 A/B/D/E 四份探针，避免新包旁边还飘着旧横幅
 
-VERSION="0.2.0"
+VERSION="0.2.1"
 PREFS=/var/mobile/Library/Preferences
 DL=/var/jb/Library/MobileSubstrate/DynamicLibraries
 mkdir -p "$PREFS" 2>/dev/null
@@ -37,6 +37,13 @@ done
 
 # --- 判据 3 的基线：偏好域 plist ---
 PLIST="$PREFS/com.qingc.globalbar.plist"
+# installed 每次覆盖。0.2.0 真机上它停在 0.1.6，就是因为旧逻辑只在文件不存在时写，
+# 于是「installed 的值」根本不能用来判断装的是哪一版。
+if [ -f "$PLIST" ]; then
+    plutil -replace installed -string "$VERSION" "$PLIST" 2>/dev/null \
+        || plutil -insert installed -string "$VERSION" "$PLIST" 2>/dev/null \
+        || true
+fi
 if [ ! -f "$PLIST" ]; then
     cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>

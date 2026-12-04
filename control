@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.2.0
+Version: 0.2.1
 Architecture: iphoneos-arm64e
-Description: 全局键盘栏 0.2.0（阶段 1 取证）。阶段 0 已确认 SpringBoard 注入成立（Bundles 写法）。本版把 SpringBoard 里的窗口列表实时画在屏幕横幅上：键盘窗口优先，显示真实类名 / windowLevel / frame / 第一层子视图。零 hook、不改任何 frame，用于确定 44pt 栏的挂载点。
+Description: 全局键盘栏 0.2.1。已定位键盘宿主 UIInputSetHostView（SpringBoard 侧的键盘几何真相，含地球/语音 dock）。本版在键盘可见且 y/h 变化时无条件快照完整子树（保留最近 3 份 kbSnap0/1/2），并把 host 的 y/h 实时画在横幅上。零 hook、不改任何 frame。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks
