@@ -1,24 +1,47 @@
 #!/bin/sh
-# 装包时预置三样东西，让「插件到底加载了没有」变成一眼能看出来的事：
-#   1) 偏好域 plist 先建好（含 installed）—— 文件不存在只能解释成「被删了」，
-#      它存在但没有 loaded 就只能解释成「dylib 没加载」
-#   2) /var/jb/tmp/qingc_global.log —— roothide 引导区的 tmp，通常 0777，
+# 装包时预置四样东西，把「插件到底加载了没有」拆成三个互不依赖的判据：
+#   判据 1（装包成功）：/var/jb/tmp/qingc_postinst.txt 存在
+#          —— 这个文件只由 postinst 写，跟插件一点关系没有。
+#             它不在 = 这个 deb 根本没装进来。
+#   判据 2（进程能写文件）：/var/jb/tmp/qingc_global.log 里出现 probe / ENV 行
+#          —— 由插件自己真写一次，写得进去才留得下。
+#   判据 3（进程被注入）：偏好域 plist 里出现 loaded 键
+#          —— plist 先由这里预置好，所以「存在但没 loaded」只能解释成没注入。
+#
+# 预置位置：
+#   1) /var/mobile/Library/Preferences/com.qingc.globalbar.plist（含 installed）
+#   2) /var/jb/tmp/qingc_global.log —— roothide 引导区 tmp，通常 0777，
 #      而且就在用户浏览的 /var/jb 树里，找日志不用切目录
 #   3) /var/mobile/Library/Preferences/qingc_global.log —— 常规 rootless 位置
+#   4) /var/jb/tmp/qingc_postinst.txt + /var/mobile/Documents/qingc_postinst.txt
 # 权限一律 0666：SpringBoard 以 mobile 身份运行，文件权限必须放开。
 # 注意：权限放开不等于沙盒放行，能不能写仍由插件自己真写一次来判定。
 
+VERSION="0.1.4"
 PREFS=/var/mobile/Library/Preferences
 mkdir -p "$PREFS" 2>/dev/null
+
+# --- 判据 1：postinst 自身的标记 ---
+STAMP="qingc postinst ok version=$VERSION ts=$(date +%s)"
+for m in /var/jb/tmp/qingc_postinst.txt /var/mobile/Documents/qingc_postinst.txt; do
+    d=$(dirname "$m")
+    [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
+    [ -d "$d" ] || continue
+    printf '%s\n' "$STAMP" > "$m" 2>/dev/null
+    chmod 666 "$m" 2>/dev/null
+    chown mobile:mobile "$m" 2>/dev/null
+done
+
+# --- 判据 3 的基线：偏好域 plist 预置 ---
 PLIST="$PREFS/com.qingc.globalbar.plist"
 if [ ! -f "$PLIST" ]; then
-    cat > "$PLIST" <<'PLISTEOF'
+    cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>installed</key>
-	<string>0.1.3</string>
+	<string>$VERSION</string>
 </dict>
 </plist>
 PLISTEOF
@@ -26,6 +49,7 @@ fi
 chmod 666 "$PLIST" 2>/dev/null
 chown mobile:mobile "$PLIST" 2>/dev/null
 
+# --- 判据 2 的落点：预建日志文件，插件只需要往已存在的 0666 文件里追加 ---
 for f in /var/jb/tmp/qingc_global.log "$PREFS/qingc_global.log" \
          /var/mobile/Library/Caches/qingc_global.log \
          /var/mobile/Library/Logs/qingc_global.log; do

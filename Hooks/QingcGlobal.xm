@@ -22,7 +22,7 @@
 #import <sys/stat.h>
 #import <math.h>
 
-#define QC_VERSION      @"0.1.3"
+#define QC_VERSION      @"0.1.4"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
@@ -133,9 +133,17 @@ static NSArray<NSString *> *QingcCandidates(void) {
         @"/var/jb/var/mobile/Library/Preferences/qingc_global.log",
         @"/var/tmp/qingc_global.log",
     ]];
-    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"qingc_global.log"];
+    // SpringBoard 自己认为的 home（通常是 /var/mobile）与它的 tmp 目录。
+    // 这两处由进程自己算出来，不靠写死的路径，能覆盖沙盒 profile 里
+    // 可能只放行「自家目录」的情况。
+    NSString *home = NSHomeDirectory();
+    if (home.length) {
+        [c addObject:[home stringByAppendingPathComponent:@"qingc_global.log"]];
+        [c addObject:[home stringByAppendingPathComponent:@"Library/Caches/qingc_global.log"]];
+    }
+    NSString *tmp = NSTemporaryDirectory();
     if (tmp.length) {
-        [c addObject:tmp];
+        [c addObject:[tmp stringByAppendingPathComponent:@"qingc_global.log"]];
     }
     return c;
 }
