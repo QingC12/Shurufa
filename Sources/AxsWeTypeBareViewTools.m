@@ -105,7 +105,8 @@ void axs_wetypebare_dumpHierarchyForView(UIView *rootView) {
 
 // A toolbar row sits at the very top of the keyboard, spans most of its width,
 // has a modest height, and contains several sibling icon buttons laid out in one line.
-// Scoring by structure avoids coupling to Tencent's obfuscated class names.static NSInteger axs_wetypebare_toolbarScore(UIView *view, UIView *rootView) {
+// Scoring by structure avoids coupling to Tencent's obfuscated class names.
+static NSInteger axs_wetypebare_toolbarScore(UIView *view, UIView *rootView) {
     if (!view || view == rootView || view.hidden) {
         return 0;
     }
