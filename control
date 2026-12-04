@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.1.7
+Version: 0.2.0
 Architecture: iphoneos-arm64e
-Description: 注入判据探针 0.1.7。修复过滤器 plist 缺失顶层 Filter 字典导致 dylib 从不加载的问题（A红/B橙/设置App绿/微信App蓝四条屏幕横幅验证）。不 hook、不改布局。
+Description: 全局键盘栏 0.2.0（阶段 1 取证）。阶段 0 已确认 SpringBoard 注入成立（Bundles 写法）。本版把 SpringBoard 里的窗口列表实时画在屏幕横幅上：键盘窗口优先，显示真实类名 / windowLevel / frame / 第一层子视图。零 hook、不改任何 frame，用于确定 44pt 栏的挂载点。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

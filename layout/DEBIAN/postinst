@@ -1,19 +1,19 @@
 #!/bin/sh
-# 0.1.5 装包预置。设计原则：把所有「能不能创建 / 有没有权限」的变量一次性消掉，
+# QingcGlobal 0.2.0 装包预置。
+# 设计原则：把所有「能不能创建 / 有没有权限」的变量一次性消掉，
 # 让剩下的唯一变量就是「dylib 有没有被执行」。
 #
 # 预置内容：
-#   1) 偏好域 plist（含 installed）—— 有它才能把「没 injected」和「文件没创建」分开
-#   2) 8 个日志文件（4 个变体 × 2 处），权限 0666，属主 mobile
-#   3) 4 个标记文件（qingc_A/B/D/E.txt），**预先建成空文件**，权限 0666
-#      —— 于是「标记文件有内容」只可能是插件自己写的；
-#         「标记文件 0 字节」只可能是插件没跑，不可能是创建失败
+#   1) 偏好域 plist（含 installed）—— 有它才能把「没注入」和「文件没创建」分开
+#   2) 日志文件（2 处，0666）
+#   3) 标记文件 /var/jb/tmp/qingc_SB.txt，**预先建成空文件 0666**
+#      —— 「有内容」只可能是插件自己写的；「0 字节」只可能是插件没跑
 #   4) postinst 自己的标记 qingc_postinst.txt —— 跟插件零关系，证明包装进来了
-#
-# 注意：权限放开不等于沙盒放行。插件内部仍然会真写一次来判定（probe 行）。
+#   5) 清掉 0.1.5/0.1.6/0.1.7 遗留的 A/B/D/E 四份探针，避免新包旁边还飘着旧横幅
 
-VERSION="0.1.7"
+VERSION="0.2.0"
 PREFS=/var/mobile/Library/Preferences
+DL=/var/jb/Library/MobileSubstrate/DynamicLibraries
 mkdir -p "$PREFS" 2>/dev/null
 
 # --- 判据 0：装包自身 ---
@@ -25,6 +25,14 @@ for m in /var/jb/tmp/qingc_postinst.txt /var/mobile/Documents/qingc_postinst.txt
     printf '%s\n' "$STAMP" > "$m" 2>/dev/null
     chmod 666 "$m" 2>/dev/null
     chown mobile:mobile "$m" 2>/dev/null
+done
+
+# --- 清旧探针（A/B/D/E）---
+for t in A B C D E; do
+    rm -f "$DL/Qingc$t.dylib" "$DL/Qingc$t.plist" 2>/dev/null
+    rm -f "/var/jb/tmp/qingc_$t.txt" \
+          "/var/jb/tmp/qingc_global_$t.log" \
+          "$PREFS/qingc_global_$t.log" 2>/dev/null
 done
 
 # --- 判据 3 的基线：偏好域 plist ---
@@ -40,23 +48,22 @@ if [ ! -f "$PLIST" ]; then
 </dict>
 </plist>
 PLISTEOF
+    chmod 666 "$PLIST" 2>/dev/null
+    chown mobile:mobile "$PLIST" 2>/dev/null
 fi
-chmod 666 "$PLIST" 2>/dev/null
-chown mobile:mobile "$PLIST" 2>/dev/null
 
 # --- 判据 1/2 的落点：日志 + 空标记 ---
-for t in A B D E; do
-    for f in "/var/jb/tmp/qingc_global_$t.log" \
-             "$PREFS/qingc_global_$t.log" \
-             "/var/jb/tmp/qingc_$t.txt" \
-             "/var/mobile/Documents/qingc_$t.txt"; do
-        d=$(dirname "$f")
-        [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
-        [ -d "$d" ] || continue
-        [ -f "$f" ] || : > "$f" 2>/dev/null
-        chmod 666 "$f" 2>/dev/null
-        chown mobile:mobile "$f" 2>/dev/null
-    done
+for f in "/var/jb/tmp/qingc_global.log" \
+         "/var/jb/tmp/qingc_SB.txt" \
+         "/var/mobile/Library/Caches/qingc_global.log" \
+         "/var/mobile/Library/Logs/qingc_global.log" \
+         "/var/mobile/Documents/qingc_SB.txt"; do
+    d=$(dirname "$f")
+    [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
+    [ -d "$d" ] || continue
+    [ -f "$f" ] || : > "$f" 2>/dev/null
+    chmod 666 "$f" 2>/dev/null
+    chown mobile:mobile "$f" 2>/dev/null
 done
 
 exit 0
