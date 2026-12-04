@@ -12,6 +12,16 @@
 // were read off the device hierarchy dump, so the tools look them up by name and
 // fall back to structure if a future build renames them.
 
+// These two classes live in the keyboard extension binary. Declaring them here is
+// only for the compiler: the runtime classes already exist by the time the hooks
+// are installed, and a bare %hook of an unknown name would be treated as a
+// forward class object (no properties, no message sends).
+@interface WBMainInputView : UIView
+@end
+
+@interface WBTopBar : UIView
+@end
+
 static BOOL qingc_wetypebare_enabled(void) {
     return [[QingcWeTypeBareConfig qingc_wetypebare_shared] qingc_wetypebare_isEnabled];
 }
