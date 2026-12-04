@@ -80,7 +80,9 @@ static NSString *qingc_wetypebare_indent(NSUInteger level) {
     return result;
 }
 
-static void qingc_wetypebare_dumpView(UIView *view, NSUInteger level, NSMutableString *output) {
+// remaining < 0 means unlimited depth.
+static void qingc_wetypebare_dumpView(UIView *view, NSUInteger level,
+                                      NSInteger remaining, NSMutableString *output) {
     if (!view) {
         return;
     }
@@ -92,23 +94,44 @@ static void qingc_wetypebare_dumpView(UIView *view, NSUInteger level, NSMutableS
         view.hidden ? 1 : 0,
         view.alpha,
         (long)view.tag];
+    if (remaining == 0) {
+        [output appendFormat:@"%@  ...\n", qingc_wetypebare_indent(level)];
+        return;
+    }
     for (UIView *subview in view.subviews) {
-        qingc_wetypebare_dumpView(subview, level + 1, output);
+        qingc_wetypebare_dumpView(subview, level + 1, remaining < 0 ? -1 : remaining - 1, output);
     }
 }
 
-void qingc_wetypebare_dumpHierarchyForView(UIView *rootView) {
+static void qingc_wetypebare_dumpRoot(UIView *rootView, NSInteger maxDepth, NSString *title) {
     if (!rootView) {
         return;
     }
     NSMutableString *output = [NSMutableString string];
-    [output appendString:@"===== QingcWeTypeBare view dump =====\n"];
+    [output appendFormat:@"===== %@ =====\n", title];
     [output appendFormat:@"root=%@ bounds=(%.1f,%.1f)\n",
         NSStringFromClass([rootView class]),
         rootView.bounds.size.width, rootView.bounds.size.height];
-    qingc_wetypebare_dumpView(rootView, 0, output);
+    qingc_wetypebare_dumpView(rootView, 0, maxDepth, output);
     [output appendString:@"===== end =====\n"];
     qingc_wetypebare_writeLog(output);
+}
+
+void qingc_wetypebare_dumpHierarchyForView(UIView *rootView) {
+    qingc_wetypebare_dumpRoot(rootView, -1, @"QingcWeTypeBare view dump");
+}
+
+void qingc_wetypebare_dumpWithWindow(UIView *view, NSString *reason) {
+    if (!view) {
+        return;
+    }
+    qingc_wetypebare_writeLog([NSString stringWithFormat:@"--- dump: %@ ---", reason ?: @"?"]);
+    qingc_wetypebare_dumpRoot(view, -1, @"input view");
+    UIWindow *window = view.window;
+    if (window && (UIView *)window != view) {
+        qingc_wetypebare_dumpRoot(window, 8,
+            [NSString stringWithFormat:@"window (%@)", NSStringFromClass([window class])]);
+    }
 }
 
 #pragma mark - Class name helpers
@@ -145,7 +168,7 @@ static UIView *qingc_wetypebare_findView(UIView *root, const char *token, NSInte
 }
 
 // The candidate strip is named differently per keyboard mode (9-key pinyin vs
-// 26-key English vs emoji suggestions), so several tokens are accepted.
+// 26-key English vs suggestions), so several tokens are accepted.
 static UIView *qingc_wetypebare_findCandidateView(UIView *root) {
     static const char *tokens[] = {"Candidate", "Suggestion", "Predict", "Assist", "InputTip"};
     for (unsigned int i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
@@ -218,11 +241,11 @@ static BOOL qingc_wetypebare_flag(QingcWeTypeBareConfig *config, NSString *key, 
     return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : fallback;
 }
 
-#pragma mark - Candidate strip cleanup
+#pragma mark - View classification
 
-// True when the subtree carries real candidate text. WeType rebuilds the word
-// container on almost every keystroke, so identity is useless here: what has to
-// survive the cleanup is whatever currently holds the words.
+// True when the subtree carries real text. WeType rebuilds the word container on
+// almost every keystroke, so identity is useless here: what has to survive is
+// whatever currently holds the words.
 static BOOL qingc_wetypebare_subtreeHasText(UIView *view, NSInteger depth) {
     if (!view || depth < 0) {
         return NO;
@@ -244,10 +267,42 @@ static BOOL qingc_wetypebare_subtreeHasText(UIView *view, NSInteger depth) {
     return NO;
 }
 
-// WeType puts the branding icon, the emoji shortcut and the expand arrow as
-// siblings of the word list inside the candidate strip. Keep every branch that
-// actually holds words and hide the chrome, so the strip looks like the system
-// candidate row in both 9-key pinyin and 26-key English.
+// Toolbar chrome: the icon strip, the branding button, the emoji shortcut, the
+// expand arrow, the tip bubble. All of them are small, carry no text and are
+// either a control, an image view, or a class named *Button / *ToolBar / *Tips.
+static BOOL qingc_wetypebare_isChrome(UIView *view) {
+    if (!view) {
+        return NO;
+    }
+    if (qingc_wetypebare_classHas(view, "ToolBar") ||
+        qingc_wetypebare_classHas(view, "Toolbar") ||
+        qingc_wetypebare_classHas(view, "Tips")) {
+        return YES;
+    }
+    if (qingc_wetypebare_subtreeHasText(view, 3)) {
+        return NO;
+    }
+    CGRect frame = view.frame;
+    if (frame.size.width < 1.0 || frame.size.height < 1.0) {
+        return NO;
+    }
+    if (frame.size.width > 80.0 || frame.size.height > 80.0) {
+        return NO;
+    }
+    if ([view isKindOfClass:[UIImageView class]]) {
+        return YES;
+    }
+    if ([view isKindOfClass:[UIControl class]]) {
+        return YES;
+    }
+    if (qingc_wetypebare_classHas(view, "Button")) {
+        return YES;
+    }
+    return NO;
+}
+
+// Inside the candidate strip keep every branch that holds words and hide the
+// chrome around it.
 static void qingc_wetypebare_isolateCandidateList(UIView *candidateView) {
     if (!candidateView || candidateView.subviews.count == 0) {
         return;
@@ -259,8 +314,6 @@ static void qingc_wetypebare_isolateCandidateList(UIView *candidateView) {
             break;
         }
     }
-    // Nothing readable yet (mid-update): leave the strip untouched rather than
-    // risk hiding the words that are about to appear.
     if (!anyText) {
         return;
     }
@@ -271,21 +324,22 @@ static void qingc_wetypebare_isolateCandidateList(UIView *candidateView) {
 
 #pragma mark - Toolbar removal
 
-// Baseline heights of the untouched layout. Grow-only: the tweak itself only
-// ever shrinks these views, so a larger value can only come from WeType's own
-// layout (a different keyboard mode), which is the new baseline.
+// Geometry of the untouched keyboard, captured once per orientation. WeType
+// animates its height while the keyboard appears, so only the tallest values are
+// trustworthy; the difference between them is the constant bottom margin.
+static CGFloat sWidthHint = 0.0;
 static CGFloat sBarBand = 0.0;
-// The input view is always (key panel + bar + inset). Caching the inset lets the
-// target height be recomputed for any mode without drift, and it survives the
-// moment the candidate row grows back.
-static CGFloat sInset = -1.0;
-static CGFloat sMainInset = -1.0;
+static CGFloat sBaseInputH = 0.0;
+static CGFloat sBaseMainH = 0.0;
+static CGFloat sBottomExtra = -1.0;
+
 static NSString *sLastSummary = nil;
 static BOOL sLoggedNoBar = NO;
-static BOOL sDumpedCandidateLayout = NO;
+static BOOL sDumpedTyping = NO;
+static BOOL sDumpedInitial = NO;
 
-// Height negotiation guard: if the host keeps snapping the input view back to a
-// different height, stop adjusting instead of fighting on every layout pass.
+// Height negotiation guard: if the host keeps overriding the height, stop after a
+// few attempts instead of fighting on every layout pass.
 static CGFloat sPendingInputTarget = -1.0;
 static NSInteger sContradictions = 0;
 static BOOL sHeightFrozen = NO;
@@ -309,6 +363,10 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     }
     QingcWeTypeBareConfig *config = [QingcWeTypeBareConfig qingc_wetypebare_shared];
     if (![config qingc_wetypebare_isEnabled]) {
+        return 0.0;
+    }
+    // Escape hatch: leave WeType's own toolbar completely untouched.
+    if (qingc_wetypebare_flag(config, @"keepToolbar", NO)) {
         return 0.0;
     }
     BOOL keepCandidates = qingc_wetypebare_flag(config, @"keepCandidates", YES);
@@ -345,165 +403,184 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     CGFloat mainHeight = mainView.frame.size.height;
     CGFloat inputHeight = inputView.bounds.size.height;
 
-    if (barHeight < 8.0 || keyPanel.frame.size.width < viewWidth * 0.5) {
-        // Not the real keyboard layout yet (transient state during load).
+    // A zero-height bar is our own collapsed state and must stay processable, but
+    // a zero-height bar before any baseline was seen means the layout is still
+    // being built.
+    if (keyPanel.frame.size.width < viewWidth * 0.5 ||
+        (barHeight < 8.0 && sBarBand <= 0.0)) {
         return 0.0;
     }
 
-    // 2. Decide how tall the bar still has to be. Candidates stay, icons go.
+    // Orientation / width change invalidates every captured value.
+    if (fabs(viewWidth - sWidthHint) > 1.0) {
+        sWidthHint = viewWidth;
+        sBarBand = 0.0;
+        sBaseInputH = 0.0;
+        sBaseMainH = 0.0;
+        sBottomExtra = -1.0;
+    }
+
+    // 2. What does the bar still have to show? Candidate words, if any.
     UIView *candidateView = qingc_wetypebare_findView(topBar, "Candidate", 3);
     if (!candidateView) {
         candidateView = qingc_wetypebare_findCandidateView(mainView);
     }
-    BOOL candidateVisible = NO;
-    CGFloat candidateHeight = 0.0;
-    if (candidateView && !candidateView.hidden &&
-        candidateView.alpha > 0.05 && candidateView.frame.size.height > 4.0) {
-        candidateHeight = candidateView.frame.size.height;
-        candidateVisible = keepCandidates;
-    }
-    CGFloat targetBar = candidateVisible ? candidateHeight : 0.0;
-    if (targetBar < 1.0) {
-        targetBar = 0.0;
-    }
 
-    // The baseline is the bar in its pure toolbar state (icons only). A bar that
-    // already carries a candidate row is a different layout, not the baseline.
-    if (!candidateVisible) {
-        sBarBand = MAX(sBarBand, barHeight);
-    }
-    // A pristine layout means the key panel sits directly under the bar and the
-    // main container has no slack. Only then are the insets meaningful, so this is
-    // the only state allowed to refresh them.
-    BOOL pristine = (fabs(panelY - barHeight) <= 2.0 &&
-                     fabs(mainHeight - (panelHeight + barHeight)) <= 2.0);
-    if (pristine) {
-        CGFloat inset = inputHeight - panelHeight - barHeight;
-        if (inset >= -2.0 && inset <= 64.0) {
-            sInset = MAX(0.0, inset);
+    CGFloat textBarHeight = 0.0;
+    UIView *textChild = nil;
+    for (UIView *child in topBar.subviews) {
+        if (child.hidden || child == candidateView) {
+            continue;
         }
-        sMainInset = MAX(0.0, mainHeight - panelHeight - barHeight);
-    }
-    if (sInset < 0.0) {
-        sInset = MAX(0.0, inputHeight - panelHeight - barHeight);
-    }
-    if (sMainInset < 0.0) {
-        sMainInset = MAX(0.0, mainHeight - panelHeight - barHeight);
+        if (!qingc_wetypebare_subtreeHasText(child, 4)) {
+            continue;
+        }
+        if (child.frame.size.height > textBarHeight) {
+            textBarHeight = child.frame.size.height;
+            textChild = child;
+        }
     }
 
-    // 3. Kill the icon strip inside the bar, plus the logo button and tip bubble
-    //    that WeType places next to it as siblings.
+    BOOL candidateVisible = (candidateView && !candidateView.hidden &&
+                             candidateView.alpha > 0.05 &&
+                             candidateView.frame.size.height > 4.0);
+    CGFloat candidateHeight = candidateVisible ? candidateView.frame.size.height : 0.0;
+
+    // The pure toolbar row is the shortest bar ever seen without candidate text.
+    if (barHeight >= 8.0 && textBarHeight < 1.0 && !candidateVisible) {
+        sBarBand = (sBarBand <= 0.0) ? barHeight : MIN(sBarBand, barHeight);
+    }
+    // The bar grew but nothing inside carries text: WeType is showing a row this
+    // tweak does not recognise. Keep its own height rather than clip the content.
+    BOOL unrecognisedRow = (sBarBand > 0.0 && barHeight > sBarBand + 4.0 &&
+                            textBarHeight < 1.0 && !candidateVisible);
+
+    BOOL contentVisible = (candidateVisible || textBarHeight > 0.5 || unrecognisedRow);
+    if (contentVisible && !sDumpedTyping) {
+        sDumpedTyping = YES;
+        qingc_wetypebare_dumpWithWindow(inputView, @"typing layout (candidate row / grown bar)");
+    }
+    if (!sDumpedInitial) {
+        sDumpedInitial = YES;
+        qingc_wetypebare_dumpHierarchyForView(inputView);
+    }
+
+    // 3. Kill the chrome: icon strip, branding button, emoji shortcut, tip bubble.
     if (hideExtras) {
         for (UIView *child in topBar.subviews) {
-            if (child == candidateView) {
+            if (child == candidateView || child == textChild) {
                 continue;
             }
-            if (qingc_wetypebare_classHas(child, "ToolBar") ||
-                qingc_wetypebare_classHas(child, "Toolbar") ||
-                qingc_wetypebare_classHas(child, "Tips") ||
-                qingc_wetypebare_classHas(child, "ScrollView")) {
+            if (qingc_wetypebare_isChrome(child)) {
                 child.hidden = YES;
             }
         }
-        CGFloat band = MAX(sBarBand, barHeight);
         for (UIView *child in mainView.subviews) {
-            if (child == topBar || child == keyPanel || child == candidateView) {
+            if (child == topBar || child == keyPanel) {
                 continue;
             }
-            // Never hide a container that carries the candidate strip.
             if (candidateView && [candidateView isDescendantOfView:child]) {
                 continue;
             }
-            CGRect frame = child.frame;
-            if (frame.size.height < 1.0 || frame.size.width > viewWidth * 0.8) {
-                continue;
-            }
-            if (CGRectGetMaxY(frame) <= band + 2.0) {
+            if (qingc_wetypebare_isChrome(child)) {
                 child.hidden = YES;
             }
         }
-        // The branding icon and the emoji/expand buttons live inside the candidate
-        // strip once typing starts; keep only the word list.
         qingc_wetypebare_isolateCandidateList(candidateView);
     }
 
-    // 4. Collapse the bar and pull the key panel up to y = targetBar. The bar is
-    //    only clipped instead of hidden so WeType keeps laying out its candidate
-    //    row; that row is what reappears when the user starts typing.
-    topBar.clipsToBounds = YES;
-    qingc_wetypebare_setHeight(topBar, targetBar);
-
-    if (fabs(panelY - targetBar) > 0.5) {
-        CGRect frame = keyPanel.frame;
-        frame.origin.y = targetBar;
-        keyPanel.frame = frame;
-        panelY = targetBar;
-    }
-    if (candidateVisible && fabs(candidateView.frame.origin.y) > 0.5) {
-        CGRect frame = candidateView.frame;
-        frame.origin.y = 0.0;
-        candidateView.frame = frame;
+    // 4. A clean layout is the only one safe to reflow: the key panel sits right
+    //    under the bar and the container has no slack. Anything else is a
+    //    transition frame, and reflowing those is what made the keyboard flicker.
+    BOOL untouched = (fabs(panelY - barHeight) <= 2.0);
+    if (untouched) {
+        sBaseInputH = MAX(sBaseInputH, inputHeight);
+        sBaseMainH = MAX(sBaseMainH, mainHeight);
+        if (sBaseInputH > sBaseMainH + 8.0) {
+            sBottomExtra = sBaseInputH - sBaseMainH;
+        }
     }
 
-    // 5. Reflow the containers. Targets are absolute (panel + bar + inset), so the
-    //    keyboard shrinks when the bar goes away and grows back by exactly the
-    //    candidate row height when typing starts: the key panel never gets squeezed.
+    CGFloat targetBar = 0.0;
+    if (keepCandidates) {
+        targetBar = MAX(textBarHeight, candidateHeight);
+    }
+    if (unrecognisedRow && keepCandidates) {
+        targetBar = barHeight;
+    }
+
     CGFloat reclaimed = 0.0;
-    if (collapseHeight) {
-        CGFloat targetMain = panelHeight + targetBar + sMainInset;
-        if (fabs(targetMain - mainHeight) > 1.0) {
-            qingc_wetypebare_setHeight(mainView, targetMain);
+    if (untouched) {
+        topBar.clipsToBounds = YES;
+        qingc_wetypebare_setHeight(topBar, targetBar);
+
+        if (!unrecognisedRow && fabs(panelY - targetBar) > 0.5) {
+            CGRect frame = keyPanel.frame;
+            frame.origin.y = targetBar;
+            keyPanel.frame = frame;
+            panelY = targetBar;
+        }
+        if (textChild && !unrecognisedRow && fabs(textChild.frame.origin.y) > 0.5) {
+            CGRect frame = textChild.frame;
+            frame.origin.y = 0.0;
+            textChild.frame = frame;
+        }
+        if (candidateVisible && fabs(candidateView.frame.origin.y) > 0.5) {
+            CGRect frame = candidateView.frame;
+            frame.origin.y = 0.0;
+            candidateView.frame = frame;
         }
 
-        CGFloat targetInput = panelHeight + targetBar + sInset;
-        if (targetInput < panelHeight + targetBar + 8.0) {
-            targetInput = panelHeight + targetBar + 8.0;
-        }
-        // Never exceed the untouched keyboard height.
-        CGFloat ceiling = panelHeight + sBarBand + sInset;
-        if (targetInput > ceiling) {
-            targetInput = ceiling;
-        }
+        // 5. Reflow. The keyboard is (key panel + bar + a constant bottom margin),
+        //    so the target is recomputed from the panel on every pass: it shrinks
+        //    when the bar goes away and grows back by exactly the candidate row.
+        if (collapseHeight && !unrecognisedRow && sBottomExtra >= 0.0) {
+            CGFloat targetMain = panelHeight + targetBar;
+            CGFloat targetInput = targetMain + sBottomExtra;
+            CGFloat ceiling = panelHeight + sBarBand + sBottomExtra;
+            if (targetInput > ceiling) {
+                targetInput = ceiling;
+            }
 
-        // Detect a host that refuses the height: it puts the view back to a value
-        // we did not ask for. Stop after a few attempts to avoid visible jumping.
-        if (sPendingInputTarget > 0.0) {
-            if (fabs(inputHeight - sPendingInputTarget) <= 1.5) {
+            if (fabs(targetMain - mainHeight) > 1.0) {
+                qingc_wetypebare_setHeight(mainView, targetMain);
+            }
+            // Wait until the appearance animation has reached full height.
+            BOOL settled = (inputHeight >= sBaseMainH - 2.0);
+            if (settled && fabs(targetInput - inputHeight) > 1.0) {
+                if (sPendingInputTarget > 0.0 && fabs(inputHeight - sPendingInputTarget) > 1.5) {
+                    sContradictions++;
+                }
+                if (sContradictions >= 5) {
+                    sHeightFrozen = YES;
+                    if (!sLoggedHeightFight) {
+                        sLoggedHeightFight = YES;
+                        qingc_wetypebare_writeLog([NSString stringWithFormat:
+                            @"HEIGHT FROZEN: host kept overriding the input height (%.0f), "
+                            @"toolbar stays removed without resize", inputHeight]);
+                    }
+                } else if (!sHeightFrozen) {
+                    qingc_wetypebare_setHeight(inputView, targetInput);
+                    sPendingInputTarget = targetInput;
+                    reclaimed = targetInput - inputHeight;
+                }
+            } else if (sPendingInputTarget > 0.0 &&
+                       fabs(inputHeight - sPendingInputTarget) <= 1.5) {
                 sContradictions = 0;
-            } else {
-                sContradictions++;
             }
-        }
-        if (sContradictions >= 5 && !sHeightFrozen) {
-            sHeightFrozen = YES;
-            if (!sLoggedHeightFight) {
-                sLoggedHeightFight = YES;
-                qingc_wetypebare_writeLog([NSString stringWithFormat:
-                    @"HEIGHT FROZEN: host kept overriding the input height (%.0f), "
-                    @"toolbar stays removed without resize", inputHeight]);
-            }
-        }
-
-        if (!sHeightFrozen && fabs(targetInput - inputHeight) > 1.0) {
-            qingc_wetypebare_setHeight(inputView, targetInput);
-            sPendingInputTarget = targetInput;
-            reclaimed = targetInput - inputHeight;
         }
     }
 
     // 6. Log only on state change; layout fires many times per keystroke.
-    if (candidateVisible && !sDumpedCandidateLayout) {
-        sDumpedCandidateLayout = YES;
-        qingc_wetypebare_writeLog(@"--- first candidate layout, dumping tree ---");
-        qingc_wetypebare_dumpHierarchyForView(inputView);
-    }
     NSString *summary = [NSString stringWithFormat:
-        @"APPLY bar=%@ %.0f->%.0f cand=%d/%.0f panel=%.0f y=%.0f->%.0f main=%.0f->%.0f input=%.0f->%.0f inset=%.0f",
-        NSStringFromClass([topBar class]), barHeight, targetBar,
+        @"APPLY bar=%.0f->%.0f text=%.0f cand=%d/%.0f panel=%.0f y=%.0f->%.0f "
+        @"main=%.0f->%.0f input=%.0f->%.0f extra=%.0f base=%.0f/%.0f clean=%d",
+        barHeight, targetBar, textBarHeight,
         candidateVisible ? 1 : 0, candidateHeight,
         panelHeight, panelY, targetBar,
         mainHeight, mainView.frame.size.height,
-        inputHeight, inputView.bounds.size.height, sInset];
+        inputHeight, inputView.bounds.size.height,
+        sBottomExtra, sBaseInputH, sBaseMainH, untouched ? 1 : 0];
     if (![summary isEqualToString:sLastSummary]) {
         sLastSummary = [summary copy];
         qingc_wetypebare_writeLog(summary);

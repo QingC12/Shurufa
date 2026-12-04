@@ -32,10 +32,12 @@ static void qingc_wetypebare_applyToController(UIInputViewController *controller
 }
 
 // The bar is built a moment after the controller appears and rebuilt on every
-// keyboard mode switch, so retry instead of trusting a single layout pass.
+// keyboard mode switch, so retry instead of trusting a single layout pass. The
+// later passes also catch the first keystroke, which is when the candidate row
+// and any third-party shortcut bar show up.
 static void qingc_wetypebare_scheduleRetries(UIInputViewController *controller) {
     __weak UIInputViewController *weakController = controller;
-    for (NSNumber *delay in @[@0.05, @0.30, @0.90]) {
+    for (NSNumber *delay in @[@0.05, @0.30, @0.90, @2.0, @4.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             qingc_wetypebare_applyToController(weakController);
@@ -61,13 +63,6 @@ static UIView *qingc_wetypebare_inputViewAncestor(UIView *view) {
     %orig;
     if (!qingc_wetypebare_enabled()) {
         return;
-    }
-    // One hierarchy dump per process: enough to re-verify class names after a
-    // WeType update without flooding the log on every keyboard session.
-    static BOOL dumped = NO;
-    if (!dumped && self.view.window) {
-        dumped = YES;
-        qingc_wetypebare_dumpHierarchyForView(self.view);
     }
     qingc_wetypebare_applyToController(self);
     qingc_wetypebare_scheduleRetries(self);
