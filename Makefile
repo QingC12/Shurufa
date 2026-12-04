@@ -12,5 +12,8 @@ AxsWeTypeBare_FILES = $(wildcard Hooks/*.xm Sources/*.m)
 AxsWeTypeBare_CFLAGS = -fobjc-arc -I./Headers -I./Sources
 AxsWeTypeBare_FRAMEWORKS = UIKit Foundation CoreFoundation
 AxsWeTypeBare_LIBRARIES = substrate
+# Linux CI has no Apple ld64. Ask clang for LLVM's Mach-O linker; it then
+# supplies -platform_version from the target triple itself.
+AxsWeTypeBare_LDFLAGS = -fuse-ld=lld
 
 include $(THEOS_MAKE_PATH)/tweak.mk
