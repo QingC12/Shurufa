@@ -8,7 +8,7 @@
 #import <rootless.h>
 #endif
 
-static inline NSString *axs_wetypebare_resourcePath(NSString *rootfsPath) {
+static inline NSString *qingc_wetypebare_resourcePath(NSString *rootfsPath) {
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
     return jbroot(rootfsPath);
 #else
@@ -16,8 +16,8 @@ static inline NSString *axs_wetypebare_resourcePath(NSString *rootfsPath) {
 #endif
 }
 
-static inline NSString *axs_wetypebare_preferencesPath(void) {
-    NSString *path = @"/var/mobile/Library/Preferences/com.axs.wetypebare.plist";
+static inline NSString *qingc_wetypebare_preferencesPath(void) {
+    NSString *path = @"/var/mobile/Library/Preferences/com.qingc.wetypebare.plist";
 #ifdef THEOS_PACKAGE_SCHEME_ROOTHIDE
     return jbroot(path);
 #else
