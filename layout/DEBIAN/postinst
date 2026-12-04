@@ -1,10 +1,9 @@
 #!/bin/sh
-# 两件事：
-#   1. 建好日志/状态目录并放开权限
-#   2. 生成 QingcHostBar 的 filter —— 逐一扫描设备上所有 App 的 bundle id
+# 只做一件事：建好日志/状态目录并放开权限。
 #
-# 第 2 件是关键：ElleKit/roothide 对「空 Filter」的 plist 直接跳过、不注入，
-# 上一版就是因为这个，宿主侧 dylib 一次都没加载，日志里连 index 都没有。
+# 上一版在这里扫描全机 App 现场生成 QingcHostBar 的 filter 列表，结果那份 plist
+# 在真机上没让注入生效（宿主侧至今零日志）。改成固定列表随包发布：
+# 内容确定、能被 plutil 解析、不依赖设备上的 shell 工具，排查成本最低。
 set -u
 
 JB=""
@@ -12,7 +11,6 @@ if [ -d /var/jb ]; then
     JB="/var/jb"
 fi
 
-# --- 1. 目录与权限 -------------------------------------------------------
 for d in "$JB/Library/qingc" "$JB/tmp" "/var/mobile/Library/Preferences/qingc"; do
     [ -n "$d" ] || continue
     mkdir -p "$d" 2>/dev/null || true
@@ -23,67 +21,16 @@ MARK="$JB/Library/qingc/installed.txt"
 date '+installed %Y-%m-%d %H:%M:%S' > "$MARK" 2>/dev/null || true
 chmod 644 "$MARK" 2>/dev/null || true
 
-# --- 2. 生成 filter -----------------------------------------------------
+# filter 内容打一份到日志目录，装机后一眼能看出装的是哪份列表。
 PLIST="$JB/Library/MobileSubstrate/DynamicLibraries/QingcHostBar.plist"
-TMP="/tmp/qingc_hostbar_$$.plist"
-REPORT="$JB/Library/qingc/postinst.log"
-
-IDS=""
-for app in /var/containers/Bundle/Application/*/*.app /Applications/*.app; do
-    [ -f "$app/Info.plist" ] || continue
-    bid=""
-    if command -v plutil >/dev/null 2>&1; then
-        bid=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist" 2>/dev/null) || bid=""
-    fi
-    [ -n "$bid" ] || continue
-    case "$bid" in
-        *'<'*|*'>'*|*' '*) continue ;;
-    esac
-    IDS="$IDS$bid
-"
-done
-
-UNIQ=$(printf '%s' "$IDS" | sort -u | grep -v '^[[:space:]]*$')
-COUNT=$(printf '%s\n' "$UNIQ" | grep -c . 2>/dev/null || true)
-
-if [ "${COUNT:-0}" -lt 5 ]; then
-    echo "scan failed, ids=$COUNT, keep bundled plist" > "$REPORT" 2>/dev/null || true
-    exit 0
-fi
-
-{
-    echo '<?xml version="1.0" encoding="UTF-8"?>'
-    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-    echo '<plist version="1.0">'
-    echo '<dict>'
-    echo '	<key>Filter</key>'
-    echo '	<dict>'
-    echo '		<key>Bundles</key>'
-    echo '		<array>'
-    printf '%s\n' "$UNIQ" | while IFS= read -r bid; do
-        [ -n "$bid" ] || continue
-        echo "			<string>$bid</string>"
-    done
-    echo '		</array>'
-    echo '	</dict>'
-    echo '</dict>'
-    echo '</plist>'
-} > "$TMP" 2>/dev/null
-
-if [ -s "$TMP" ] && [ -f "$PLIST" ]; then
-    # 语法不过关就不替换，宁可退回安装包自带的 5 个兜底，也不能塞进去一个坏 plist。
-    VALID=1
-    if command -v plutil >/dev/null 2>&1; then
-        plutil -lint "$TMP" >/dev/null 2>&1 || VALID=0
-    fi
-    if [ "$VALID" -eq 1 ]; then
-        cp "$TMP" "$PLIST" 2>/dev/null && chmod 644 "$PLIST" 2>/dev/null || true
-        echo "generated filter with $COUNT bundle ids" > "$REPORT" 2>/dev/null || true
-    else
-        echo "generated plist failed lint ($COUNT ids), keep bundled" > "$REPORT" 2>/dev/null || true
-    fi
+REPORT="$JB/Library/qingc/filter.txt"
+if [ -f "$PLIST" ]; then
+    {
+        echo "plist: $PLIST"
+        echo "bytes: $(wc -c < "$PLIST" 2>/dev/null)"
+        grep -o '<string>[^<]*</string>' "$PLIST" 2>/dev/null | sed 's/<[^>]*>//g'
+    } > "$REPORT" 2>/dev/null || true
     chmod 644 "$REPORT" 2>/dev/null || true
 fi
-rm -f "$TMP"
 
 exit 0

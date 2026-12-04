@@ -7,10 +7,27 @@
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.springboard</string>
-			<string>com.tencent.xin</string>
-			<string>com.apple.mobilenotes</string>
-			<string>com.apple.MobileSMS</string>
 			<string>com.apple.mobilesafari</string>
+			<string>com.apple.MobileSMS</string>
+			<string>com.apple.mobilenotes</string>
+			<string>com.apple.mobilemail</string>
+			<string>com.apple.MobileAddressBook</string>
+			<string>com.apple.Preferences</string>
+			<string>com.tencent.xin</string>
+			<string>com.tencent.mqq</string>
+			<string>com.tencent.wework</string>
+			<string>com.alipay.iphoneclient</string>
+			<string>com.taobao.taobao4iphone</string>
+			<string>com.jingdong.app.mall</string>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.xingin.discover</string>
+			<string>com.sina.weibo</string>
+			<string>tv.danmaku.bilianime</string>
+			<string>com.zhihu.iphone</string>
+			<string>com.baidu.BaiduMobile</string>
+			<string>com.netease.news</string>
+			<string>com.dianping.dpscope</string>
+			<string>com.meituan.imeituan</string>
 		</array>
 	</dict>
 </dict>

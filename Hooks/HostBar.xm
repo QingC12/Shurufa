@@ -165,9 +165,12 @@ static BOOL qingc_looksLikeBar(UIWindow *window, CGFloat kbTop, CGFloat screenWi
 static NSString *sLastSignature = nil;
 static CFAbsoluteTime sLastLog = 0.0;
 static NSInteger sResetCount = 0;
-// 键盘侧通过 Darwin 通知明确告知「加高已被系统接受」，只有那一刻才允许搬快捷栏。
-// 之前用「键盘高度 >= 400」猜，猜错了就把快捷栏塞进键区里。
+// 键盘侧通过 Darwin 通知明确告知「已经在窗口空隙里开了位置」，只有那一刻才允许
+// 把快捷栏搬进键盘；空隙关闭（键盘侧超过 1.5 秒没再确认）就搬回键盘上方。
 static BOOL sKbExpanded = NO;
+static CFAbsoluteTime sLastExpandedAt = 0.0;
+// 我们有没有动过它的 frame。没动过就不要去动，免得把正常布局弄乱。
+static BOOL sHasMoved = NO;
 
 static void qingc_scan(void) {
     NSDictionary *state = qingc_stateRead();
@@ -230,16 +233,20 @@ static void qingc_scan(void) {
         }
     }
 
-    // 候选栏那一行就是微信的 WBTopBar：空闲态是图标行，打字态是候选词行。
-    // 只有在键盘确实被抬高之后才允许摆放：否则快捷栏会落进键盘内部、
-    // 直接盖住键区顶部，比不动更糟。原始键盘高度这台机器是 361。
-    CGFloat targetY = sKbTop + barHeight;
+    // 候选栏那一行就是微信的 WBTopBar（空闲态图标行 / 打字态候选词行，都是 56）。
+    // 键盘侧只有在窗口自带空隙装得下时才会开位；开了就把快捷栏放进
+    // kbTop + 56 这条空隙里（候选栏下方、键区上方），空隙关了再搬回键盘上方。
     BOOL forcePlace = qingc_prefBool(@"forcePlace", NO);
-    if (!sKbExpanded && !forcePlace) {
+    if (sKbExpanded && (now - sLastExpandedAt > 1.5)) {
+        sKbExpanded = NO;
+    }
+    BOOL gapOpen = sKbExpanded || forcePlace;
+    CGFloat targetY = gapOpen ? (sKbTop + barHeight) : (sKbTop - barHeight);
+    if (!gapOpen && !sHasMoved) {
         if (now - sLastLog > 3.0) {
             sLastLog = now;
             qingc_logLine(sHostLogTag,
-                @"HOST wait: keyboard not expanded yet (h=%.0f bar=%.0f) — bar not moved",
+                @"HOST wait: no gap opened by the keyboard yet (h=%.0f bar=%.0f) — bar untouched",
                 sKbHeight, barHeight);
         }
         return;
@@ -263,9 +270,9 @@ static void qingc_scan(void) {
         candidateVisible ? 1 : 0, candidateHeight,
         (unsigned long)windows.count, dump];
     if (best) {
-        [report appendFormat:@"\n    BAR FOUND %@ frame=%@ -> target y=%.0f (kbTop+bar) covers=%.0fpt",
+        [report appendFormat:@"\n    BAR FOUND %@ frame=%@ -> target y=%.0f (%@) covers=%.0fpt",
          NSStringFromClass([best class]), NSStringFromCGRect(best.frame),
-         targetY, barHeight];
+         targetY, gapOpen ? @"inside gap" : @"above keyboard", barHeight];
         qingc_probeSet(@"barFound",
             [NSString stringWithFormat:@"proc=%@ class=%@ from=%.0f to=%.0f kb=%.0f bar=%.0f",
              [[NSProcessInfo processInfo] processName],
@@ -299,6 +306,7 @@ static void qingc_scan(void) {
         frame.origin.y = wantedY;
         best.frame = frame;
         sResetCount = 0;
+        sHasMoved = YES;
         [report appendFormat:@"\n    MOVED -> y=%.0f", wantedY];
     } else if (fabs(CGRectGetMinY(best.frame) - wantedY) > 1.5) {
         // 刚写完就被宿主改回去，说明这条 window 的坐标不归我们管。
@@ -333,6 +341,7 @@ static void qingc_scan(void) {
         qingc_notifyPost(kQingcNotifyHbLoaded);
         qingc_notifyObserve(kQingcNotifyKbExpanded, ^{
             sKbExpanded = YES;
+            sLastExpandedAt = CFAbsoluteTimeGetCurrent();
         });
         qingc_notifyObserve(kQingcNotifyKbHidden, ^{
             sKbExpanded = NO;
