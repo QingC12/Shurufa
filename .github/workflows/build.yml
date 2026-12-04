@@ -1,4 +1,4 @@
-name: Build QingcWeTypeBare
+name: Build QingcKeyboardLayers
 
 on:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
       - name: Bump Package Version
         id: bump
         run: |
-          VERSION="7.2.0-${GITHUB_RUN_NUMBER}"
+          VERSION="8.0.0-${GITHUB_RUN_NUMBER}"
           echo "Using version: $VERSION"
           sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
           echo "package_version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -92,5 +92,5 @@ jobs:
         with:
           token: ${{ github.token }}
           tag_name: v${{ steps.bump.outputs.package_version }}
-          name: "微信键盘工具栏净化 v${{ steps.bump.outputs.package_version }}"
+          name: "键盘分层 v${{ steps.bump.outputs.package_version }}"
           files: ./packages/*.deb

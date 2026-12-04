@@ -1,26 +1,15 @@
 #!/bin/sh
-set -eu
-cd "$(dirname "$0")"
+# 构建入口。CI 里调 `sh build.sh roothide`。
+set -e
 
-if [ "$#" -eq 0 ]; then
-    set -- rootless
-elif [ "$#" -eq 1 ] && [ "$1" = all ]; then
-    set -- rootful rootless roothide
-fi
+SCHEME="${1:-roothide}"
+export THEOS_PACKAGE_SCHEME="$SCHEME"
+export THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes
+export FINALPACKAGE=1
+export DEBUG=0
 
-# Validate every scheme before starting a build.
-for scheme in "$@"; do
-    case "$scheme" in
-        rootful|rootless|roothide) ;;
-        *) printf 'Unknown scheme: %s\n' "$scheme" >&2; exit 2 ;;
-    esac
-done
+make clean >/dev/null 2>&1 || true
+make package ARCHS=arm64e THEOS_PACKAGE_SCHEME="$SCHEME" FINALPACKAGE=1 DEBUG=0
 
-: "${THEOS:?Set THEOS to a compatible Theos toolchain first}"
-for scheme in "$@"; do
-    package_scheme="$scheme"
-    if [ "$scheme" = rootful ]; then package_scheme=""; fi
-    printf '\nBuilding %s\n' "$scheme"
-    make clean THEOS_PACKAGE_SCHEME="$package_scheme"
-    make package THEOS_PACKAGE_SCHEME="$package_scheme"
-done
+echo "=== built packages ==="
+ls -l ./packages/*.deb

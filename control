@@ -1,8 +1,8 @@
 Package: com.qingc.wetypebare
-Name: 微信键盘工具栏净化
-Version: 7.2.0
+Name: 键盘分层：候选栏 → 快捷栏 → 键区
+Version: 8.0.0
 Architecture: iphoneos-arm64e
-Description: 移除微信输入法键盘顶部整条工具栏（图标条）并保持候选词行；不再改写键盘容器高度以避免闪烁与底排按键失效；检测同进程内的第三方快捷栏窗口并将其放入工具栏位置
+Description: 把第三方键盘快捷栏（SquidExtender）摆到候选栏下方、键区上方，复刻系统键盘的三层顺序。不改动微信输入法的任何视图：键盘侧只读取候选栏高度并写入共享状态文件，宿主侧据此定位快捷栏窗口。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks
