@@ -580,10 +580,12 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
 
     qingc_wetypebare_probeWindows(inputView.window);
 
-    // 2. Only act on a settled layout. During the appearance animation a frame has
-    //    to repeat before it is trusted; afterwards WeType only produces an
-    //    unsettled frame when it is resizing for a candidate row, which is handled
-    //    on the next settled pass.
+    // 2. Decide whether this frame may be touched. A settled frame is one whose
+    //    pieces agree (key panel right under the bar, input view as tall as its
+    //    content, container not shorter than bar + panel). WeType animates all of
+    //    that while the keyboard appears, and acting on those frames is what left
+    //    the symbol column half laid out; during the animation window a frame also
+    //    has to repeat before the frames are written.
     NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%.0f|%.0f",
         barHeight, panelY, mainHeight, inputHeight];
     BOOL settled = qingc_wetypebare_geometrySettled(barHeight, panelY, panelHeight,
@@ -593,18 +595,13 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
         sSessionStart = now;
     }
     BOOL warming = (now - sSessionStart < 1.5);
-    if (!settled) {
-        sPendingSignature = nil;
-        return 0.0;
-    }
-    if (warming) {
-        if (![signature isEqualToString:sPendingSignature]) {
+    BOOL confirmed = !warming;
+    if (warming && settled) {
+        if ([signature isEqualToString:sPendingSignature]) {
+            confirmed = (now - sPendingSince >= 0.04);
+        } else {
             sPendingSignature = [signature copy];
             sPendingSince = now;
-            return 0.0;
-        }
-        if (now - sPendingSince < 0.04) {
-            return 0.0;
         }
     }
 
@@ -687,6 +684,11 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     //    WBMainInputView any more: WeType owns them, and every write was answered
     //    with its own value (device log: we asked 280, it restored 325), which is
     //    what made the keyboard jump and pushed the bottom key row out of bounds.
+    //    Icon hiding above already ran, so an unsettled frame still shows an empty
+    //    strip instead of the icon row.
+    if (!settled || !confirmed) {
+        return 0.0;
+    }
     topBar.clipsToBounds = (targetBar <= 0.5);
     if (!unrecognisedRow) {
         qingc_wetypebare_setHeight(topBar, targetBar);

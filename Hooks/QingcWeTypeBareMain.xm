@@ -33,11 +33,12 @@ static void qingc_wetypebare_applyToController(UIInputViewController *controller
 
 // The bar is built a moment after the controller appears and rebuilt on every
 // keyboard mode switch, so retry instead of trusting a single layout pass. The
-// later passes also catch the first keystroke, which is when the candidate row
-// and any third-party shortcut bar show up.
+// early passes are dense because the tweak only writes a frame once the layout has
+// settled, so it needs more than one look inside the appearance animation.
 static void qingc_wetypebare_scheduleRetries(UIInputViewController *controller) {
     __weak UIInputViewController *weakController = controller;
-    for (NSNumber *delay in @[@0.05, @0.30, @0.90, @2.0, @4.0]) {
+    for (NSNumber *delay in @[@0.05, @0.10, @0.16, @0.24, @0.36, @0.55,
+                              @0.90, @1.40, @2.20, @3.50]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             qingc_wetypebare_applyToController(weakController);
