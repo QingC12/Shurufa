@@ -1,50 +1,84 @@
 //
-//  QingcGlobal.xm  ·  全局键盘栏 · 阶段 0（只读探针）
+//  QingcProbe.xm  ·  全局键盘栏 · 注入判据探针 0.1.5
 //
-//  目标：确认 SpringBoard 进程里到底有什么。
+//  为什么有这个文件：
+//  0.1.4 在真机上表现出「postinst 标记在、plist 只有 installed、日志 0 字节」，
+//  两条独立通道（cfprefsd + 11 个文件路径）全部哑掉 —— 这说明 dylib 根本
+//  没有被注入进 SpringBoard，而不是写日志的方法有问题。
 //
-//  这一版**不画任何东西、不改任何布局、不 swizzle 任何方法**。
-//  只做四件事：
-//    1) 确认 dylib 注入成功（写一行 loaded）
-//    2) 键盘相关类的存在性普查（类名在不在本进程）
-//    3) 列出所有 UIWindow 的类名 / level / frame
-//    4) 把键盘窗口的视图树（类名 / frame / zPosition / hidden）dump 出来
+//  于是把「注入」这一层单独拿出来做成 A/B/C/D 四份探针，一次安装同时验四种过滤器：
+//    A  { Executables: SpringBoard }                        → 只认可执行文件名
+//    B  { Bundles: com.apple.springboard / SpringBoard }    → 只认 bundle id（两种大小写）
+//    C  { Bundles + Executables }                           → 0.1.4 用的原形式（对照）
+//    D  { Bundles: com.apple.Preferences, Executables: Preferences }
+//                                                           → 注入引擎对照组
 //
-//  日志：/var/mobile/qingc_global.log（postinst 已预建并 chmod 666）
+//  D 是刻意设计的：它注入的是「设置」App，不是 SpringBoard。
+//  App 每次启动都是新进程，所以 **D 不需要 Respring 就能被注入**。
+//  于是判据变成：
+//    D 出现 + A/B/C 不出现 → 注入引擎好的，问题只在 SpringBoard 的过滤器写法
+//    D 也不出现            → ElleKit 没在这个越狱环境里接管注入，跟过滤器无关
+//    A 或 B 出现           → 直接按出现的那个写法定版
 //
-//  逃生阀：在 /var/mobile/qingc_global.off 建一个空文件，本插件立刻完全不做事。
-//          出任何问题先用 Filza 建这个文件，再删插件。
+//  每份探针只做一件事：写自己的标记文件（带 pid / bundle / 进程名 / 时间戳 / 环境），
+//  再把偏好域里自己的键写一遍。A 额外做完整的键盘窗口扫描。
+//
+//  标记文件：/var/jb/tmp/qingc_A.txt（B/C/D 同构）
+//  偏好域键：com.qingc.globalbar 的 loadedA / loadedB / loadedC / loadedD
+//  逃生阀  ：/var/mobile/qingc_global.off 存在即完全不做事
 //
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <stdarg.h>
 #import <unistd.h>
 #import <sys/stat.h>
-#import <math.h>
 
-#define QC_VERSION      @"0.1.4"
+#define QC_VERSION      @"0.1.5"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
+#ifndef QC_VARIANT
+#define QC_VARIANT 1
+#endif
+
+#if QC_VARIANT == 2
+#define QC_TAG      @"B"
+#define QC_MARK     @"/var/jb/tmp/qingc_B.txt"
+#define QC_FULL     0
+#elif QC_VARIANT == 3
+#define QC_TAG      @"C"
+#define QC_MARK     @"/var/jb/tmp/qingc_C.txt"
+#define QC_FULL     0
+#elif QC_VARIANT == 4
+#define QC_TAG      @"D"
+#define QC_MARK     @"/var/jb/tmp/qingc_D.txt"
+#define QC_FULL     0
+#else
+#define QC_TAG      @"A"
+#define QC_MARK     @"/var/jb/tmp/qingc_A.txt"
+#define QC_FULL     1
+#endif
+
+// 同一个偏好域里按变体分键，避免四份探针互相覆盖
+static NSString *QCKey(NSString *base) {
+    return [base stringByAppendingString:QC_TAG];
+}
+
 #pragma mark - 环境画像
 
-// 把 SpringBoard 自己看到的沙盒视图打出来：uid / home / tmp / /var/jb 在不在。
-// 没有这一段就只能猜「为什么写不进去」。
 static NSString *QingcEnvLine(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     return [NSString stringWithFormat:
-            @"uid=%d euid=%d home=%@ tmp=%@ jb=%d jbLib=%d jbTmp=%d",
+            @"uid=%d euid=%d home=%@ tmp=%@ jb=%d jbTmp=%d",
             getuid(), geteuid(),
             NSHomeDirectory(), NSTemporaryDirectory(),
             (int)[fm fileExistsAtPath:@"/var/jb"],
-            (int)[fm fileExistsAtPath:@"/var/jb/Library/MobileSubstrate/DynamicLibraries"],
             (int)[fm fileExistsAtPath:@"/var/jb/tmp"]];
 }
 
-#pragma mark - 偏好域落盘
+#pragma mark - 偏好域
 
-// 走 cfprefsd：它是有权限的独立进程，SpringBoard 只需要有 XPC 权限。
-// 这条路绕开本进程沙盒，是目前唯一确定能把数据带出 SpringBoard 的通道。
+// 走 cfprefsd：它是有权限的独立进程，本进程只需要有 XPC 权限。
 static void QingcPrefSetNow(NSString *key, NSString *val) {
     if (!key.length || !val) {
         return;
@@ -66,7 +100,7 @@ static void QingcTailFlush(void) {
     if (!gTail) {
         return;
     }
-    QingcPrefSetNow(@"logTail", gTail);
+    QingcPrefSetNow(QCKey(@"logTail"), gTail);
 }
 
 static void QingcTailAppend(NSString *s) {
@@ -80,7 +114,6 @@ static void QingcTailAppend(NSString *s) {
     if (gTail.length > QC_TAIL_MAX) {
         [gTail deleteCharactersInRange:NSMakeRange(0, gTail.length - QC_TAIL_MAX)];
     }
-    // 节流：一次 scan 可能输出几百行，每行都 sync 会拖慢 SpringBoard。
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - sLastFlush > 0.4) {
         sLastFlush = now;
@@ -90,9 +123,7 @@ static void QingcTailAppend(NSString *s) {
 
 #pragma mark - 文件通道
 
-// 试一个路径：真实 append 一行，写得进去才算数，成功后把权限放到 0666。
-// isWritableFileAtPath 只看 POSIX 权限，看不到 SpringBoard 的沙盒 profile，
-// 0.1.0 就是被它骗了 —— /var/mobile 根目录权限是 666，但沙盒照样拒。
+// 真实 append 一次才算数：isWritableFileAtPath 只看 POSIX 权限，看不到沙盒 profile。
 static BOOL QingcAppendProbe(NSString *path) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [path stringByDeletingLastPathComponent];
@@ -119,31 +150,23 @@ static BOOL QingcAppendProbe(NSString *path) {
     return ok;
 }
 
-// 候选顺序：越狱根（Filza 里你正在看的那棵树）→ 常规 mobile 目录 → 进程临时目录。
-// /var/jb/tmp 排第一是刻意的：那是 roothide 引导区自己的 tmp，通常 0777，
-// 而且就长在你截图的 /var/jb 树里，找到它不用切目录。
 static NSArray<NSString *> *QingcCandidates(void) {
+    NSString *name = [NSString stringWithFormat:@"qingc_global_%@.log", QC_TAG];
     NSMutableArray<NSString *> *c = [NSMutableArray arrayWithArray:@[
-        @"/var/jb/tmp/qingc_global.log",
-        @"/var/mobile/Library/Preferences/qingc_global.log",
-        @"/var/mobile/Library/Caches/qingc_global.log",
-        @"/var/mobile/Library/Logs/qingc_global.log",
-        @"/var/mobile/Library/Caches/com.apple.springboard/qingc_global.log",
-        @"/var/mobile/Documents/qingc_global.log",
-        @"/var/jb/var/mobile/Library/Preferences/qingc_global.log",
-        @"/var/tmp/qingc_global.log",
+        [@"/var/jb/tmp/" stringByAppendingString:name],
+        [@"/var/mobile/Library/Preferences/" stringByAppendingString:name],
+        [@"/var/mobile/Library/Caches/" stringByAppendingString:name],
+        [@"/var/mobile/Library/Logs/" stringByAppendingString:name],
+        [@"/var/mobile/Documents/" stringByAppendingString:name],
+        [@"/var/tmp/" stringByAppendingString:name],
     ]];
-    // SpringBoard 自己认为的 home（通常是 /var/mobile）与它的 tmp 目录。
-    // 这两处由进程自己算出来，不靠写死的路径，能覆盖沙盒 profile 里
-    // 可能只放行「自家目录」的情况。
     NSString *home = NSHomeDirectory();
     if (home.length) {
-        [c addObject:[home stringByAppendingPathComponent:@"qingc_global.log"]];
-        [c addObject:[home stringByAppendingPathComponent:@"Library/Caches/qingc_global.log"]];
+        [c addObject:[home stringByAppendingPathComponent:name]];
     }
     NSString *tmp = NSTemporaryDirectory();
     if (tmp.length) {
-        [c addObject:[tmp stringByAppendingPathComponent:@"qingc_global.log"]];
+        [c addObject:[tmp stringByAppendingPathComponent:name]];
     }
     return c;
 }
@@ -151,8 +174,6 @@ static NSArray<NSString *> *QingcCandidates(void) {
 static NSMutableArray<NSString *> *gPaths = nil;
 static BOOL gPathsReady = NO;
 
-// 0.1.3 的核心改动：不再「挑一个能写的」，而是把能写的全部留下，逐条都写。
-// 上一版只挑第一个能写的，用户恰好只翻了另一个目录，就等于什么都没看到。
 static void QingcResolvePaths(void) {
     if (gPathsReady) {
         return;
@@ -169,15 +190,12 @@ static void QingcResolvePaths(void) {
             [gPaths addObject:p];
         }
     }
-    if (gPaths.count == 0) {
-        [report appendString:@"PROBE ALL FAILED —— 只能靠 logTail\n"];
-    }
     [report appendFormat:@"PATHS = %lu\n", (unsigned long)gPaths.count];
 
     QingcTailAppend(report);
-    QingcPrefSetNow(@"logPaths",
+    QingcPrefSetNow(QCKey(@"logPaths"),
                     gPaths.count ? [gPaths componentsJoinedByString:@","] : @"NONE");
-    QingcPrefSetNow(@"env", QingcEnvLine());
+    QingcPrefSetNow(QCKey(@"env"), QingcEnvLine());
 }
 
 static void QingcLog(NSString *fmt, ...) {
@@ -187,14 +205,9 @@ static void QingcLog(NSString *fmt, ...) {
     va_end(ap);
 
     NSString *line = [msg stringByAppendingString:@"\n"];
-
-    // 第一落点：偏好域。不依赖文件权限，绝不能因为文件写失败把内容丢掉。
     QingcTailAppend(line);
+    NSLog(@"[QingcGlobal%@] %@", QC_TAG, msg);
 
-    // 第二落点：syslog。Console / idevicesyslog 能直接看，多一条后路不花钱。
-    NSLog(@"[QingcGlobal] %@", msg);
-
-    // 第三落点：所有探测成功的文件，全部写。
     @try {
         QingcResolvePaths();
         if (gPaths.count == 0) {
@@ -228,6 +241,56 @@ static void QingcLog(NSString *fmt, ...) {
         }
     } @catch (__unused NSException *e) {
     }
+}
+
+#pragma mark - 标记文件
+
+// 构造函数第一句就调它。写三个位置：/var/jb/tmp 主位、Documents 副本、进程 tmp。
+// 只要有一处写得进去，用户就能看见；一处都写不进时偏好域还有一份。
+static void QingcMark(void) {
+    NSString *name = QC_MARK.lastPathComponent;
+    NSString *line = [NSString stringWithFormat:
+                      @"variant=%@ ver=%@ pid=%d bundle=%@ exec=%@ ts=%.0f %@\n",
+                      QC_TAG, QC_VERSION, getpid(),
+                      [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
+                      [[NSProcessInfo processInfo] processName] ?: @"nil",
+                      CFAbsoluteTimeGetCurrent(),
+                      QingcEnvLine()];
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObject:QC_MARK];
+    [paths addObject:[@"/var/mobile/Documents/" stringByAppendingString:name]];
+    NSString *tmp = NSTemporaryDirectory();
+    if (tmp.length) {
+        [paths addObject:[tmp stringByAppendingPathComponent:name]];
+    }
+
+    NSMutableString *report = [NSMutableString string];
+    for (NSString *p in paths) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = [p stringByDeletingLastPathComponent];
+        if (dir.length && ![fm fileExistsAtPath:dir]) {
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        if (![fm fileExistsAtPath:p]) {
+            [fm createFileAtPath:p contents:nil attributes:nil];
+        }
+        chmod(p.fileSystemRepresentation, 0666);
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        if (!fh) {
+            [report appendFormat:@"MARK FAIL %@\n", p];
+            continue;
+        }
+        BOOL ok = NO;
+        @try {
+            [fh seekToEndOfFile];
+            [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            ok = YES;
+        } @catch (__unused NSException *e) {
+            ok = NO;
+        }
+        [fh closeFile];
+        [report appendFormat:@"MARK %@ %@\n", ok ? @"OK  " : @"FAIL", p];
+    }
+    QingcPrefSetNow(QCKey(@"mark"), [report stringByAppendingString:line]);
 }
 
 #pragma mark - 逃生阀
@@ -265,27 +328,22 @@ static void QingcDump(UIView *v, int depth, NSMutableString *out, int *budget) {
 
 static void QingcClassCensus(void) {
     static const char *names[] = {
-        // 键盘命中控
         "UIKeyboardSceneDelegate",
         "_UIRemoteKeyboards",
         "UIInputWindowController",
         "UIInputSetHostView",
         "UIInputSetContainerView",
-        // 键盘窗口
         "_UIKeyboardWindow",
         "UIKeyboardWindow",
         "_UIHostedWindow",
         "UIRemoteKeyboardWindow",
-        // 键盘本体（原生键盘在 App 进程，这里只为确认"不在"）
         "UIKeyboardImpl",
         "UIKeyboardAutomatic",
         "UIKeyboardLayout",
         "UIKeyboardPredictionBar",
-        // 远程视图（第三方键盘在 SpringBoard 侧的表现）
         "_UIRemoteView",
         "_UIRemoteViewController",
         "_UIViewServiceInterface",
-        // 手势
         "_UISystemGestureManager",
         NULL,
     };
@@ -371,8 +429,8 @@ static void QingcScan(int round) {
     @try {
         NSArray<UIWindow *> *wins = QingcAllWindows();
         NSMutableString *out = [NSMutableString string];
-        [out appendFormat:@"\n=== SCAN r%d wins=%lu ===\n",
-         round, (unsigned long)wins.count];
+        [out appendFormat:@"\n=== SCAN %@ r%d wins=%lu ===\n",
+         QC_TAG, round, (unsigned long)wins.count];
 
         for (UIWindow *w in wins) {
             [out appendFormat:@"WIN %@ L=%.0f (%.0f,%.0f,%.0f,%.0f) hid=%d a=%.2f root=%@\n",
@@ -420,22 +478,25 @@ static void QingcScheduleScan(int round) {
 
 __attribute__((constructor))
 static void QingcInit(void) {
-    // 心跳：整条链路里最先执行、且不碰文件系统的一句话。
-    // 用户看 /var/mobile/Library/Preferences/com.qingc.globalbar.plist
-    // 有没有 loaded 这个 key，就能判定 dylib 到底加载了没有：
-    //   有 loaded  → 加载了，问题在落盘通道，看 logPath / logTail
-    //   没有 plist → 根本没加载，问题在 filter，跟沙盒无关
-    QingcPrefSetNow(@"loaded",
-                    [NSString stringWithFormat:@"ver=%@ pid=%d t=%.0f",
-                     QC_VERSION, getpid(), CFAbsoluteTimeGetCurrent()]);
+    // 第一句：写标记文件。这一句能不能落地，就是「注入成功」本身。
+    QingcMark();
+
+    QingcPrefSetNow(QCKey(@"loaded"),
+                    [NSString stringWithFormat:@"variant=%@ ver=%@ pid=%d bundle=%@ exec=%@",
+                     QC_TAG, QC_VERSION, getpid(),
+                     [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
+                     [[NSProcessInfo processInfo] processName] ?: @"nil"]);
 
     if (QingcDisabled()) {
-        QingcPrefSetNow(@"disabled", @"1");
-        NSLog(@"[QingcGlobal] disabled by /var/mobile/qingc_global.off");
+        QingcPrefSetNow(QCKey(@"disabled"), @"1");
+        NSLog(@"[QingcGlobal%@] disabled by /var/mobile/qingc_global.off", QC_TAG);
         return;
     }
-    QingcLog(@"\n=== QingcGlobal %@ loaded pid=%d bundle=%@ ===",
-             QC_VERSION, getpid(), [[NSBundle mainBundle] bundleIdentifier]);
+
+    QingcLog(@"\n=== QingcProbe %@ variant=%@ loaded pid=%d bundle=%@ exec=%@ ===",
+             QC_VERSION, QC_TAG, getpid(),
+             [[NSBundle mainBundle] bundleIdentifier] ?: @"nil",
+             [[NSProcessInfo processInfo] processName] ?: @"nil");
     QingcLog(@"env = %@", QingcEnvLine());
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
@@ -445,9 +506,10 @@ static void QingcInit(void) {
         }
         QingcClassCensus();
         QingcScan(0);
+#if QC_FULL
+        // 只有 A（Executables 形式）跑满 12 轮 + 键盘通知，其余变体只扫一次，
+        // 免得在设置 App 里留一堆无用代码。
         QingcScheduleScan(1);
-
-        // 键盘弹出时立刻抓一次，比定时器准
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         NSArray<NSString *> *notes = @[
             @"UIKeyboardWillShowNotification",
@@ -461,5 +523,6 @@ static void QingcInit(void) {
                 QingcScan(100);
             }];
         }
+#endif
     });
 }

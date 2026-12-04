@@ -1,27 +1,22 @@
 #!/bin/sh
-# 装包时预置四样东西，把「插件到底加载了没有」拆成三个互不依赖的判据：
-#   判据 1（装包成功）：/var/jb/tmp/qingc_postinst.txt 存在
-#          —— 这个文件只由 postinst 写，跟插件一点关系没有。
-#             它不在 = 这个 deb 根本没装进来。
-#   判据 2（进程能写文件）：/var/jb/tmp/qingc_global.log 里出现 probe / ENV 行
-#          —— 由插件自己真写一次，写得进去才留得下。
-#   判据 3（进程被注入）：偏好域 plist 里出现 loaded 键
-#          —— plist 先由这里预置好，所以「存在但没 loaded」只能解释成没注入。
+# 0.1.5 装包预置。设计原则：把所有「能不能创建 / 有没有权限」的变量一次性消掉，
+# 让剩下的唯一变量就是「dylib 有没有被执行」。
 #
-# 预置位置：
-#   1) /var/mobile/Library/Preferences/com.qingc.globalbar.plist（含 installed）
-#   2) /var/jb/tmp/qingc_global.log —— roothide 引导区 tmp，通常 0777，
-#      而且就在用户浏览的 /var/jb 树里，找日志不用切目录
-#   3) /var/mobile/Library/Preferences/qingc_global.log —— 常规 rootless 位置
-#   4) /var/jb/tmp/qingc_postinst.txt + /var/mobile/Documents/qingc_postinst.txt
-# 权限一律 0666：SpringBoard 以 mobile 身份运行，文件权限必须放开。
-# 注意：权限放开不等于沙盒放行，能不能写仍由插件自己真写一次来判定。
+# 预置内容：
+#   1) 偏好域 plist（含 installed）—— 有它才能把「没 injected」和「文件没创建」分开
+#   2) 8 个日志文件（4 个变体 × 2 处），权限 0666，属主 mobile
+#   3) 4 个标记文件（qingc_A/B/C/D.txt），**预先建成空文件**，权限 0666
+#      —— 于是「标记文件有内容」只可能是插件自己写的；
+#         「标记文件 0 字节」只可能是插件没跑，不可能是创建失败
+#   4) postinst 自己的标记 qingc_postinst.txt —— 跟插件零关系，证明包装进来了
+#
+# 注意：权限放开不等于沙盒放行。插件内部仍然会真写一次来判定（probe 行）。
 
-VERSION="0.1.4"
+VERSION="0.1.5"
 PREFS=/var/mobile/Library/Preferences
 mkdir -p "$PREFS" 2>/dev/null
 
-# --- 判据 1：postinst 自身的标记 ---
+# --- 判据 0：装包自身 ---
 STAMP="qingc postinst ok version=$VERSION ts=$(date +%s)"
 for m in /var/jb/tmp/qingc_postinst.txt /var/mobile/Documents/qingc_postinst.txt; do
     d=$(dirname "$m")
@@ -32,7 +27,7 @@ for m in /var/jb/tmp/qingc_postinst.txt /var/mobile/Documents/qingc_postinst.txt
     chown mobile:mobile "$m" 2>/dev/null
 done
 
-# --- 判据 3 的基线：偏好域 plist 预置 ---
+# --- 判据 3 的基线：偏好域 plist ---
 PLIST="$PREFS/com.qingc.globalbar.plist"
 if [ ! -f "$PLIST" ]; then
     cat > "$PLIST" <<PLISTEOF
@@ -49,16 +44,19 @@ fi
 chmod 666 "$PLIST" 2>/dev/null
 chown mobile:mobile "$PLIST" 2>/dev/null
 
-# --- 判据 2 的落点：预建日志文件，插件只需要往已存在的 0666 文件里追加 ---
-for f in /var/jb/tmp/qingc_global.log "$PREFS/qingc_global.log" \
-         /var/mobile/Library/Caches/qingc_global.log \
-         /var/mobile/Library/Logs/qingc_global.log; do
-    d=$(dirname "$f")
-    [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
-    [ -d "$d" ] || continue
-    [ -f "$f" ] || : > "$f" 2>/dev/null
-    chmod 666 "$f" 2>/dev/null
-    chown mobile:mobile "$f" 2>/dev/null
+# --- 判据 1/2 的落点：日志 + 空标记 ---
+for t in A B C D; do
+    for f in "/var/jb/tmp/qingc_global_$t.log" \
+             "$PREFS/qingc_global_$t.log" \
+             "/var/jb/tmp/qingc_$t.txt" \
+             "/var/mobile/Documents/qingc_$t.txt"; do
+        d=$(dirname "$f")
+        [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
+        [ -d "$d" ] || continue
+        [ -f "$f" ] || : > "$f" 2>/dev/null
+        chmod 666 "$f" 2>/dev/null
+        chown mobile:mobile "$f" 2>/dev/null
+    done
 done
 
 exit 0

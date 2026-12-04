@@ -1,4 +1,4 @@
-name: Build QingcGlobal
+name: Build QingcProbe
 
 on:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
       - name: Bump Package Version
         id: bump
         run: |
-          VERSION="0.1.4-${GITHUB_RUN_NUMBER}"
+          VERSION="0.1.5-${GITHUB_RUN_NUMBER}"
           echo "Using version: $VERSION"
           sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
           echo "package_version=${VERSION}" >> "$GITHUB_OUTPUT"
