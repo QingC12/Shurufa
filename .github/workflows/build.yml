@@ -28,12 +28,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld ld64 ldid dpkg-dev fakeroot xz-utils perl \
-            libplist-utils libssl-dev zlib1g-dev git curl ca-certificates
+            build-essential clang lld dpkg-dev fakeroot xz-utils perl \
+            git curl ca-certificates libssl-dev zlib1g-dev rsync
+          sudo curl -fsSL -o /usr/local/bin/ldid \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64
+          sudo chmod +x /usr/local/bin/ldid
           echo "=== versions ==="
           clang --version | head -1
           ldid --version 2>&1 | head -1 || true
           dpkg-deb --version | head -1
+          which ld64.lld || ls /usr/bin | grep -i lld | head
 
       - name: Bump Package Version
         id: bump
