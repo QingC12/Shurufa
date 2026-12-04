@@ -1,8 +1,8 @@
-Package: com.qingc.wetypebare
-Name: 键盘常驻快捷栏
-Version: 9.2.0
+Package: com.qingc.globalbar
+Name: 全局键盘栏
+Version: 0.1.0
 Architecture: iphoneos-arm64e
-Description: v9.2 只读取证键盘高度机制（allowsSelfSizing / preferredContentSize / 约束）。在微信键盘「候选栏」与「键区」之间常驻一条 44pt 快捷栏（复制 / 粘贴 / 剪贴板 / 翻译 / 切换键盘）。键区由 224 压到 180，键高 56→45，窗口高度不变，不改任何窗口级尺寸。
+Description: 阶段 0 · SpringBoard 只读探针。不画任何界面、不改任何布局，只把键盘窗口的类名、层级、原生与第三方键盘的判定依据写进日志，供下一阶段定坐标。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

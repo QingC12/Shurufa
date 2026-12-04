@@ -1,0 +1,10 @@
+#!/bin/sh
+# 预建日志文件并放开权限：SpringBoard 进程写日志时不一定有权限自己创建。
+mkdir -p /var/mobile
+if [ ! -f /var/mobile/qingc_global.log ]; then
+    touch /var/mobile/qingc_global.log
+fi
+chmod 666 /var/mobile/qingc_global.log
+# 逃生阀目录同权限，方便用户用 Filza 直接建 .off 文件
+chmod 755 /var/mobile
+exit 0

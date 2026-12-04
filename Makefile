@@ -1,17 +1,10 @@
-DEBUG = 0
-FINALPACKAGE = 1
-
-ARCHS = arm64e
-TARGET = iphone:clang:16.5:17.0
-
+export THEOS_MAKE_PATH ?= $(THEOS)/makefiles
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = QingcBar
+TWEAK_NAME = QingcGlobal
 
-# 单 dylib：只有键盘扩展进程需要它。宿主侧注入那一路（QingcHostBar）已删除。
-QingcBar_FILES = Hooks/QingcBar.xm
-QingcBar_CFLAGS = -fobjc-arc -O2
-QingcBar_FRAMEWORKS = UIKit Foundation
-QingcBar_LIBRARIES = substrate
+QingcGlobal_FILES = Hooks/QingcGlobal.xm
+QingcGlobal_CFLAGS = -fobjc-arc -Wall
+QingcGlobal_FRAMEWORKS = UIKit Foundation CoreGraphics
 
 include $(THEOS_MAKE_PATH)/tweak.mk

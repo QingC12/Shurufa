@@ -1,4 +1,4 @@
-name: Build QingcBar
+name: Build QingcGlobal
 
 on:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
       - name: Bump Package Version
         id: bump
         run: |
-          VERSION="9.2.0-${GITHUB_RUN_NUMBER}"
+          VERSION="0.1.0-${GITHUB_RUN_NUMBER}"
           echo "Using version: $VERSION"
           sed -i '' "s/^Version: .*/Version: ${VERSION}/" control
           echo "package_version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -82,7 +82,7 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: packages-roothide
+          name: packages-qingcglobal
           path: ./packages/*.deb
           if-no-files-found: error
 
@@ -92,5 +92,5 @@ jobs:
         with:
           token: ${{ github.token }}
           tag_name: v${{ steps.bump.outputs.package_version }}
-          name: "键盘快捷栏 v${{ steps.bump.outputs.package_version }}"
+          name: "全局键盘栏 v${{ steps.bump.outputs.package_version }}"
           files: ./packages/*.deb
