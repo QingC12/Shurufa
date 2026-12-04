@@ -158,33 +158,39 @@ static void QingcClassCensus(void) {
 static NSArray<UIWindow *> *QingcAllWindows(void) {
     NSMutableArray<UIWindow *> *out = [NSMutableArray array];
     @try {
-        Class appCls = NSClassFromString(@"UIApplication");
-        if (!appCls) {
-            return out;
-        }
-        id app = [appCls performSelector:@selector(sharedApplication)];
+        // 全程走 id + respondsToSelector：connectedScenes 是 iOS 13+、
+        // UIApplication.windows 在 iOS 15 被标记废弃，直接按类型调会被 -Werror 挡掉。
+        // 走 id 既不触发 availability 检查，也不触发 deprecation 检查，且是运行时判定。
+        id app = (id)[UIApplication sharedApplication];
         if (!app) {
             return out;
         }
-        // 新路径：connectedScenes
         if ([app respondsToSelector:@selector(connectedScenes)]) {
-            NSSet *scenes = [app connectedScenes];
-            for (id s in scenes) {
-                if ([s isKindOfClass:[UIWindowScene class]]) {
-                    for (UIWindow *w in [(UIWindowScene *)s windows]) {
-                        if (![out containsObject:w]) {
-                            [out addObject:w];
+            id scenes = [app connectedScenes];
+            if ([scenes isKindOfClass:[NSSet class]] || [scenes isKindOfClass:[NSArray class]]) {
+                for (id s in (id)scenes) {
+                    if (![s respondsToSelector:@selector(windows)]) {
+                        continue;
+                    }
+                    id ws = [s windows];
+                    if (![ws isKindOfClass:[NSArray class]]) {
+                        continue;
+                    }
+                    for (id w in (id)ws) {
+                        if ([w isKindOfClass:[UIWindow class]] && ![out containsObject:w]) {
+                            [out addObject:(UIWindow *)w];
                         }
                     }
                 }
             }
         }
-        // 旧路径：windows（作为补充）
         if ([app respondsToSelector:@selector(windows)]) {
-            NSArray *ws = [app windows];
-            for (UIWindow *w in ws) {
-                if (![out containsObject:w]) {
-                    [out addObject:w];
+            id ws = [app windows];
+            if ([ws isKindOfClass:[NSArray class]]) {
+                for (id w in (id)ws) {
+                    if ([w isKindOfClass:[UIWindow class]] && ![out containsObject:w]) {
+                        [out addObject:(UIWindow *)w];
+                    }
                 }
             }
         }
