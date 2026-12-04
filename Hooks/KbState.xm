@@ -249,8 +249,7 @@ static void qingc_markInactive(void) {
 @interface WBCandidateView : UIView
 @end
 
-@interface UIInputView : UIView
-@end
+// UIInputView 已经由 UIKit 的头文件带进来了，这里不能再声明一遍。
 
 // 键盘高度唯一的合法入口：微信每次布局都会写 inputView 的 frame，
 // 在写入前把高度加 sExpandHeight，键盘就整体变高、顶边上移同样距离，
