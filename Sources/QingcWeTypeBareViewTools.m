@@ -2,6 +2,7 @@
 #import "QingcWeTypeBarePaths.h"
 #import "QingcWeTypeBareConfig.h"
 #import <objc/runtime.h>
+#import <mach-o/dyld.h>
 #import <math.h>
 #import <string.h>
 
@@ -358,6 +359,24 @@ static void qingc_wetypebare_setHeight(UIView *view, CGFloat height) {
     view.frame = frame;
 }
 
+// Two copies of this tweak in one process fight over the same views. Detect any
+// other already-loaded WeTypeBare dylib by image name, so the check works no
+// matter which package it came from.
+static const char *qingc_wetypebare_foreignCopy(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || strstr(name, "WeTypeBare") == NULL) {
+            continue;
+        }
+        if (strstr(name, "QingcWeTypeBare") != NULL) {
+            continue;
+        }
+        return name;
+    }
+    return NULL;
+}
+
 CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     if (!inputView) {
         return 0.0;
@@ -377,13 +396,16 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     BOOL collapseHeight = qingc_wetypebare_flag(config, @"collapseHeight", YES);
     BOOL hideExtras = qingc_wetypebare_flag(config, @"hideExtraButtons", YES);
 
-    // Two copies of this tweak in one process will fight over the same views. The
-    // 5.x package under com.axs.wetypebare hides the candidate list and is the most
-    // common cause of "candidates vanish" and of a keyboard that jumps.
-    if (!sLoggedOldPackage && objc_getClass("AxsWeTypeBareConfig") != Nil) {
-        sLoggedOldPackage = YES;
-        qingc_wetypebare_writeLog(@"OLD PACKAGE PRESENT: com.axs.wetypebare (AxsWeTypeBare) "
-                                  @"is still installed in this process; uninstall it and respring");
+    // Two copies of this tweak in one process fight over the same views; the older
+    // one hides the candidate list, which shows up as "candidates vanish".
+    if (!sLoggedOldPackage) {
+        const char *foreign = qingc_wetypebare_foreignCopy();
+        if (foreign) {
+            sLoggedOldPackage = YES;
+            qingc_wetypebare_writeLog([NSString stringWithFormat:
+                @"DUPLICATE TWEAK: another WeTypeBare dylib is loaded here (%s); "
+                @"uninstall the old package and respring", foreign]);
+        }
     }
 
     // 1. Locate the pieces. Class names first (verified on device), structure second.
