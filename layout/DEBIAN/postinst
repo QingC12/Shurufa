@@ -1,11 +1,40 @@
 #!/bin/sh
-# SpringBoard 沙盒不认 POSIX 权限，chmod 只管「文件存在且权限放开」，
-# 真正决定能不能写的是沙盒 profile。这里预先建好文件 + 放开权限，
-# 让沙盒允许的目录里文件直接可用，省掉插件自己 createFile 那一步。
-mkdir -p /var/mobile/Library/Caches
-touch /var/mobile/Library/Caches/qingc_global.log
-chmod 666 /var/mobile/Library/Caches/qingc_global.log
-mkdir -p /var/mobile/Library/Logs
-touch /var/mobile/Library/Logs/qingc_global.log
-chmod 666 /var/mobile/Library/Logs/qingc_global.log
+# 装包时预置三样东西，让「插件到底加载了没有」变成一眼能看出来的事：
+#   1) 偏好域 plist 先建好（含 installed）—— 文件不存在只能解释成「被删了」，
+#      它存在但没有 loaded 就只能解释成「dylib 没加载」
+#   2) /var/jb/tmp/qingc_global.log —— roothide 引导区的 tmp，通常 0777，
+#      而且就在用户浏览的 /var/jb 树里，找日志不用切目录
+#   3) /var/mobile/Library/Preferences/qingc_global.log —— 常规 rootless 位置
+# 权限一律 0666：SpringBoard 以 mobile 身份运行，文件权限必须放开。
+# 注意：权限放开不等于沙盒放行，能不能写仍由插件自己真写一次来判定。
+
+PREFS=/var/mobile/Library/Preferences
+mkdir -p "$PREFS" 2>/dev/null
+PLIST="$PREFS/com.qingc.globalbar.plist"
+if [ ! -f "$PLIST" ]; then
+    cat > "$PLIST" <<'PLISTEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>installed</key>
+	<string>0.1.3</string>
+</dict>
+</plist>
+PLISTEOF
+fi
+chmod 666 "$PLIST" 2>/dev/null
+chown mobile:mobile "$PLIST" 2>/dev/null
+
+for f in /var/jb/tmp/qingc_global.log "$PREFS/qingc_global.log" \
+         /var/mobile/Library/Caches/qingc_global.log \
+         /var/mobile/Library/Logs/qingc_global.log; do
+    d=$(dirname "$f")
+    [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
+    [ -d "$d" ] || continue
+    [ -f "$f" ] || : > "$f" 2>/dev/null
+    chmod 666 "$f" 2>/dev/null
+    chown mobile:mobile "$f" 2>/dev/null
+done
+
 exit 0

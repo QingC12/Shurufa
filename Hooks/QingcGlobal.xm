@@ -19,47 +19,32 @@
 #import <objc/runtime.h>
 #import <stdarg.h>
 #import <unistd.h>
+#import <sys/stat.h>
 #import <math.h>
 
-#define QC_VERSION      @"0.1.2"
+#define QC_VERSION      @"0.1.3"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
-#pragma mark - 日志
+#pragma mark - 环境画像
 
-// 试一个路径：真实 append 一行，写得进去才算数。
-// isWritableFileAtPath 只看 POSIX 权限，看不到 SpringBoard 的沙盒 profile，
-// 上一版就是被它骗了 —— /var/mobile 根目录权限是 666，但沙盒照样拒。
-static BOOL QingcAppendProbe(NSString *path) {
+// 把 SpringBoard 自己看到的沙盒视图打出来：uid / home / tmp / /var/jb 在不在。
+// 没有这一段就只能猜「为什么写不进去」。
+static NSString *QingcEnvLine(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir = [path stringByDeletingLastPathComponent];
-    if (dir.length && ![fm fileExistsAtPath:dir]) {
-        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    }
-    if (![fm fileExistsAtPath:path]) {
-        [fm createFileAtPath:path contents:nil attributes:nil];
-    }
-    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!fh) {
-        return NO;
-    }
-    BOOL ok = NO;
-    @try {
-        [fh seekToEndOfFile];
-        [fh writeData:[@"probe\n" dataUsingEncoding:NSUTF8StringEncoding]];
-        ok = YES;
-    } @catch (__unused NSException *e) {
-        ok = NO;
-    }
-    [fh closeFile];
-    return ok;
+    return [NSString stringWithFormat:
+            @"uid=%d euid=%d home=%@ tmp=%@ jb=%d jbLib=%d jbTmp=%d",
+            getuid(), geteuid(),
+            NSHomeDirectory(), NSTemporaryDirectory(),
+            (int)[fm fileExistsAtPath:@"/var/jb"],
+            (int)[fm fileExistsAtPath:@"/var/jb/Library/MobileSubstrate/DynamicLibraries"],
+            (int)[fm fileExistsAtPath:@"/var/jb/tmp"]];
 }
 
 #pragma mark - 偏好域落盘
 
 // 走 cfprefsd：它是有权限的独立进程，SpringBoard 只需要有 XPC 权限。
 // 这条路绕开本进程沙盒，是目前唯一确定能把数据带出 SpringBoard 的通道。
-// 文件那条路全军覆没时，这里是最后一根绳子。
 static void QingcPrefSetNow(NSString *key, NSString *val) {
     if (!key.length || !val) {
         return;
@@ -73,7 +58,7 @@ static void QingcPrefSetNow(NSString *key, NSString *val) {
     }
 }
 
-#define QC_TAIL_MAX (24 * 1024)
+#define QC_TAIL_MAX (48 * 1024)
 static NSMutableString *gTail = nil;
 static CFAbsoluteTime sLastFlush = 0.0;
 
@@ -96,7 +81,6 @@ static void QingcTailAppend(NSString *s) {
         [gTail deleteCharactersInRange:NSMakeRange(0, gTail.length - QC_TAIL_MAX)];
     }
     // 节流：一次 scan 可能输出几百行，每行都 sync 会拖慢 SpringBoard。
-    // 0.4 秒一次，加上每个 scan 结尾强制 flush，正常操作不会丢内容。
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - sLastFlush > 0.4) {
         sLastFlush = now;
@@ -104,44 +88,88 @@ static void QingcTailAppend(NSString *s) {
     }
 }
 
-// 候选顺序 = 从「最可能在沙盒白名单里、又最容易被 Filza 找到」开始往下退。
-static NSString *QingcLogPath(void) {
-    static NSString *cached = nil;
-    if (cached) {
-        return cached;
+#pragma mark - 文件通道
+
+// 试一个路径：真实 append 一行，写得进去才算数，成功后把权限放到 0666。
+// isWritableFileAtPath 只看 POSIX 权限，看不到 SpringBoard 的沙盒 profile，
+// 0.1.0 就是被它骗了 —— /var/mobile 根目录权限是 666，但沙盒照样拒。
+static BOOL QingcAppendProbe(NSString *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (dir.length && ![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     }
-    NSMutableArray<NSString *> *cands =
-        [NSMutableArray arrayWithArray:@[
-            @"/var/mobile/Library/Caches/qingc_global.log",
-            @"/var/mobile/Library/Caches/com.apple.springboard/qingc_global.log",
-            @"/var/mobile/Library/Preferences/qingc_global.log",
-            @"/var/mobile/Library/Logs/qingc_global.log",
-            @"/var/mobile/tmp/qingc_global.log",
-            @"/var/jb/tmp/qingc_global.log",
-            @"/var/tmp/qingc_global.log",
-        ]];
+    if (![fm fileExistsAtPath:path]) {
+        [fm createFileAtPath:path contents:nil attributes:nil];
+    }
+    chmod(path.fileSystemRepresentation, 0666);
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) {
+        return NO;
+    }
+    BOOL ok = NO;
+    @try {
+        [fh seekToEndOfFile];
+        [fh writeData:[@"probe\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        ok = YES;
+    } @catch (__unused NSException *e) {
+        ok = NO;
+    }
+    [fh closeFile];
+    return ok;
+}
+
+// 候选顺序：越狱根（Filza 里你正在看的那棵树）→ 常规 mobile 目录 → 进程临时目录。
+// /var/jb/tmp 排第一是刻意的：那是 roothide 引导区自己的 tmp，通常 0777，
+// 而且就长在你截图的 /var/jb 树里，找到它不用切目录。
+static NSArray<NSString *> *QingcCandidates(void) {
+    NSMutableArray<NSString *> *c = [NSMutableArray arrayWithArray:@[
+        @"/var/jb/tmp/qingc_global.log",
+        @"/var/mobile/Library/Preferences/qingc_global.log",
+        @"/var/mobile/Library/Caches/qingc_global.log",
+        @"/var/mobile/Library/Logs/qingc_global.log",
+        @"/var/mobile/Library/Caches/com.apple.springboard/qingc_global.log",
+        @"/var/mobile/Documents/qingc_global.log",
+        @"/var/jb/var/mobile/Library/Preferences/qingc_global.log",
+        @"/var/tmp/qingc_global.log",
+    ]];
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"qingc_global.log"];
     if (tmp.length) {
-        [cands addObject:tmp];
+        [c addObject:tmp];
     }
+    return c;
+}
 
-    // 每个候选的成败都记下来，写进 logTail —— 用户在 plist 里能直接看到
-    // 是"全被沙盒拒了"还是"某一个能用"。
+static NSMutableArray<NSString *> *gPaths = nil;
+static BOOL gPathsReady = NO;
+
+// 0.1.3 的核心改动：不再「挑一个能写的」，而是把能写的全部留下，逐条都写。
+// 上一版只挑第一个能写的，用户恰好只翻了另一个目录，就等于什么都没看到。
+static void QingcResolvePaths(void) {
+    if (gPathsReady) {
+        return;
+    }
+    gPathsReady = YES;
+    gPaths = [NSMutableArray array];
+
     NSMutableString *report = [NSMutableString string];
-    for (NSString *p in cands) {
+    [report appendFormat:@"ENV %@\n", QingcEnvLine()];
+    for (NSString *p in QingcCandidates()) {
         BOOL ok = QingcAppendProbe(p);
         [report appendFormat:@"PROBE %@ %@\n", ok ? @"OK  " : @"FAIL", p];
-        if (ok && !cached) {
-            cached = p;
+        if (ok) {
+            [gPaths addObject:p];
         }
     }
-    if (!cached) {
-        cached = tmp.length ? tmp : @"/dev/null";
+    if (gPaths.count == 0) {
+        [report appendString:@"PROBE ALL FAILED —— 只能靠 logTail\n"];
     }
-    [report appendFormat:@"LOG PATH = %@\n", cached];
+    [report appendFormat:@"PATHS = %lu\n", (unsigned long)gPaths.count];
+
     QingcTailAppend(report);
-    QingcPrefSetNow(@"logPath", cached);
-    return cached;
+    QingcPrefSetNow(@"logPaths",
+                    gPaths.count ? [gPaths componentsJoinedByString:@","] : @"NONE");
+    QingcPrefSetNow(@"env", QingcEnvLine());
 }
 
 static void QingcLog(NSString *fmt, ...) {
@@ -152,32 +180,42 @@ static void QingcLog(NSString *fmt, ...) {
 
     NSString *line = [msg stringByAppendingString:@"\n"];
 
-    // 先落偏好域：这条路不依赖文件权限，绝不能因为文件写失败把内容丢掉
+    // 第一落点：偏好域。不依赖文件权限，绝不能因为文件写失败把内容丢掉。
     QingcTailAppend(line);
 
+    // 第二落点：syslog。Console / idevicesyslog 能直接看，多一条后路不花钱。
+    NSLog(@"[QingcGlobal] %@", msg);
+
+    // 第三落点：所有探测成功的文件，全部写。
     @try {
-        NSString *path = QingcLogPath();
-        if ([path isEqualToString:@"/dev/null"]) {
+        QingcResolvePaths();
+        if (gPaths.count == 0) {
             return;
         }
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
-        if (attr && [attr fileSize] > QC_LOG_MAX) {
-            [fm removeItemAtPath:path error:nil];
-            attr = nil;
-        }
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
-        if (!attr) {
-            [data writeToFile:path atomically:YES];
-        } else {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) {
+        for (NSString *path in gPaths) {
+            @try {
+                NSFileManager *fm = [NSFileManager defaultManager];
+                NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
+                if (attr && [attr fileSize] > QC_LOG_MAX) {
+                    [fm removeItemAtPath:path error:nil];
+                    attr = nil;
+                }
+                if (!attr) {
+                    [data writeToFile:path atomically:YES];
+                    continue;
+                }
+                NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+                if (!fh) {
+                    continue;
+                }
                 @try {
                     [fh seekToEndOfFile];
                     [fh writeData:data];
                 } @finally {
                     [fh closeFile];
                 }
+            } @catch (__unused NSException *e) {
             }
         }
     } @catch (__unused NSException *e) {
@@ -385,11 +423,12 @@ static void QingcInit(void) {
 
     if (QingcDisabled()) {
         QingcPrefSetNow(@"disabled", @"1");
+        NSLog(@"[QingcGlobal] disabled by /var/mobile/qingc_global.off");
         return;
     }
     QingcLog(@"\n=== QingcGlobal %@ loaded pid=%d bundle=%@ ===",
              QC_VERSION, getpid(), [[NSBundle mainBundle] bundleIdentifier]);
-    QingcLog(@"log path = %@", QingcLogPath());
+    QingcLog(@"env = %@", QingcEnvLine());
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
