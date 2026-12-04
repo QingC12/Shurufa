@@ -12,7 +12,7 @@
 #
 # 注意：权限放开不等于沙盒放行。插件内部仍然会真写一次来判定（probe 行）。
 
-VERSION="0.1.6"
+VERSION="0.1.7"
 PREFS=/var/mobile/Library/Preferences
 mkdir -p "$PREFS" 2>/dev/null
 

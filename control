@@ -1,8 +1,8 @@
 Package: com.qingc.globalbar
 Name: 全局键盘栏
-Version: 0.1.6
+Version: 0.1.7
 Architecture: iphoneos-arm64e
-Description: 注入判据探针 0.1.6。四份探针各画一条屏幕横幅（A红/B橙/设置App绿/微信App蓝），只要 dylib 被执行横幅就出现，不依赖任何文件写入权限；同时仍写标记文件与偏好域作对照。用于区分「没被注入」与「注入了但写不进」。不 hook、不改布局。
+Description: 注入判据探针 0.1.7。修复过滤器 plist 缺失顶层 Filter 字典导致 dylib 从不加载的问题（A红/B橙/设置App绿/微信App蓝四条屏幕横幅验证）。不 hook、不改布局。
 Maintainer: qingc
 Author: qingc
 Section: Tweaks

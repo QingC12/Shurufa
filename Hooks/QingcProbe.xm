@@ -2,7 +2,12 @@
 //  QingcProbe.xm  ·  全局键盘栏 · 注入判据探针 0.1.6
 //
 //  为什么换载体：
-//  0.1.5 的 A/B/C/D 四个标记文件全是 0KB，而用户装的其他插件都正常。
+//  0.1.6 四个标记文件全是 0KB、四条横幅一条都没出现 —— 连普通 App 都注入不进去。
+//  把 9.1.0（能加载）和 0.1.6（不能加载）的 deb 并排比对，根因只有一处：
+//  9.1.0 的 plist 是 {'Filter': {'Bundles': [...]}}，0.1.6 写成了 {'Bundles': [...]}，
+//  **丢了顶层 Filter 这一层**。MobileSubstrate / ElleKit 只读 Filter 字典，
+//  没有这一层就等于过滤器为空 —— 静默跳过，不报错，不加载。
+//  0.1.7 把四份 plist 全部补回 Filter 外层，其余代码一行没动。
 //  但「写文件」本身就是可能被沙盒拦住的那一环，所以四个 0KB 分不清两件事：
 //    ① dylib 没被注入（代码一行没跑）
 //    ② dylib 被注入了，但文件 / cfprefsd 两条写入通道都被拒
@@ -33,7 +38,7 @@
 #import <unistd.h>
 #import <sys/stat.h>
 
-#define QC_VERSION      @"0.1.6"
+#define QC_VERSION      @"0.1.7"
 #define QC_LOG_MAX      (192 * 1024)
 #define QC_MAX_NODES    400
 
