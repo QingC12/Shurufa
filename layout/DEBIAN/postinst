@@ -71,8 +71,17 @@ fi
 } > "$TMP" 2>/dev/null
 
 if [ -s "$TMP" ] && [ -f "$PLIST" ]; then
-    cp "$TMP" "$PLIST" 2>/dev/null && chmod 644 "$PLIST" 2>/dev/null || true
-    echo "generated filter with $COUNT bundle ids" > "$REPORT" 2>/dev/null || true
+    # 语法不过关就不替换，宁可退回安装包自带的 5 个兜底，也不能塞进去一个坏 plist。
+    VALID=1
+    if command -v plutil >/dev/null 2>&1; then
+        plutil -lint "$TMP" >/dev/null 2>&1 || VALID=0
+    fi
+    if [ "$VALID" -eq 1 ]; then
+        cp "$TMP" "$PLIST" 2>/dev/null && chmod 644 "$PLIST" 2>/dev/null || true
+        echo "generated filter with $COUNT bundle ids" > "$REPORT" 2>/dev/null || true
+    else
+        echo "generated plist failed lint ($COUNT ids), keep bundled" > "$REPORT" 2>/dev/null || true
+    fi
     chmod 644 "$REPORT" 2>/dev/null || true
 fi
 rm -f "$TMP"

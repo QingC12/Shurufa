@@ -291,3 +291,18 @@ double qingc_prefDouble(NSString *key, double fallback) {
     id value = qingc_prefs()[key];
     return value ? [value doubleValue] : fallback;
 }
+
+#pragma mark - Probe channel
+
+void qingc_probeSet(NSString *key, id value) {
+    if (key.length == 0) {
+        return;
+    }
+    CFStringRef domain = CFSTR("com.qingc.hostprobe");
+    CFPreferencesSetValue((__bridge CFStringRef)key,
+                          (__bridge CFPropertyListRef)(value ?: @""),
+                          domain,
+                          kCFPreferencesAnyUser,
+                          kCFPreferencesAnyHost);
+    CFPreferencesAppSynchronize(domain);
+}

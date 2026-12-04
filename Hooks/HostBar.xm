@@ -227,9 +227,21 @@ static void qingc_scan(void) {
         }
     }
 
-    // 候选栏那一行就是微信的 WBTopBar：空闲态是图标行，打字态是候选词行，
-    // 两种状态高度不同，所以两个值都记下来，给下一版做让位计算用。
+    // 候选栏那一行就是微信的 WBTopBar：空闲态是图标行，打字态是候选词行。
+    // 只有在键盘确实被抬高之后才允许摆放：否则快捷栏会落进键盘内部、
+    // 直接盖住键区顶部，比不动更糟。原始键盘高度这台机器是 361。
     CGFloat targetY = sKbTop + barHeight;
+    BOOL expanded = (sKbHeight >= qingc_prefDouble(@"placeMinKbHeight", 400.0));
+    BOOL forcePlace = qingc_prefBool(@"forcePlace", NO);
+    if (!expanded && !forcePlace) {
+        if (now - sLastLog > 3.0) {
+            sLastLog = now;
+            qingc_logLine(sHostLogTag,
+                @"HOST wait: keyboard h=%.0f (<400, not expanded yet) bar=%.0f",
+                sKbHeight, barHeight);
+        }
+        return;
+    }
 
     NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%d|%d|%.0f|%@|%@",
                            sKbTop, barHeight, haveState ? 1 : 0,
@@ -252,8 +264,16 @@ static void qingc_scan(void) {
         [report appendFormat:@"\n    BAR FOUND %@ frame=%@ -> target y=%.0f (kbTop+bar) covers=%.0fpt",
          NSStringFromClass([best class]), NSStringFromCGRect(best.frame),
          targetY, barHeight];
+        qingc_probeSet(@"barFound",
+            [NSString stringWithFormat:@"proc=%@ class=%@ from=%.0f to=%.0f kb=%.0f bar=%.0f",
+             [[NSProcessInfo processInfo] processName],
+             NSStringFromClass([best class]),
+             CGRectGetMinY(best.frame), targetY, sKbTop, barHeight]);
     } else {
         [report appendString:@"\n    BAR not found in this process"];
+        qingc_probeSet(@"barMissing",
+            [NSString stringWithFormat:@"proc=%@ kb=%.0f windows=%lu",
+             [[NSProcessInfo processInfo] processName], sKbTop, (unsigned long)windows.count]);
     }
 
     BOOL autoPlace = qingc_prefBool(@"autoPlace", YES);
@@ -297,6 +317,12 @@ static void qingc_scan(void) {
         qingc_logLine(@"QingcHostBar.index",
             @"INJECTED pid=%d proc=%@ bundle=%@ root=%@",
             getpid(), processName, bundleID, qingc_statePath());
+
+        // 探针：写系统偏好域，用户在 Filza 里打开
+        // /var/mobile/Library/Preferences/com.qingc.hostprobe.plist 就能看到
+        // 哪些进程被注入，不必去翻每个 App 容器的 UUID 目录。
+        qingc_probeSet([NSString stringWithFormat:@"injected-%@", processName],
+                       [NSString stringWithFormat:@"pid=%d bundle=%@", getpid(), bundleID]);
 
         sHostLogTag = [NSString stringWithFormat:@"QingcHostBar-%@", processName];
 

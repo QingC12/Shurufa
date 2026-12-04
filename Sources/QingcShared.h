@@ -29,6 +29,11 @@ void qingc_logReset(NSString *tag);
 BOOL qingc_prefBool(NSString *key, BOOL fallback);
 double qingc_prefDouble(NSString *key, double fallback);
 
+/// 写一条「探针」到系统偏好域，落在 /var/mobile/Library/Preferences/com.qingc.hostprobe.plist。
+/// 这是唯一不依赖沙盒可写目录的通道：宿主 App 和键盘扩展都能写系统域，
+/// 用户在 Filza 里直接就能打开，不用去翻容器 UUID。
+void qingc_probeSet(NSString *key, id value);
+
 #ifdef __cplusplus
 }
 #endif

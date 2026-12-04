@@ -141,21 +141,48 @@ static BOOL sInReport = NO;
 static __weak UIView *sTargetInputView = nil;
 static CGFloat sExpandHeight = 0.0;
 static BOOL sInReflow = NO;
-// 上一次我们自己写出去的高度，用于识别「微信把放大后的值又写回来」。
-static CGFloat sLastWrittenHeight = 0.0;
+// 微信给的原始高度，只锚定一次。之后无论它写 280 还是已经放大过的 330，
+// 输出永远是 base + sExpandHeight，从根上杜绝逐帧累积。
+static CGFloat sBaseHeight = 0.0;
+static BOOL sBaseLocked = NO;
 
 static void qingc_reflow(UIView *panel, CGFloat barHeight) {
-    if (sExpandHeight <= 0.5 || !panel || sInReflow || barHeight < 8.0) {
+    if (!panel || sInReflow || barHeight < 8.0) {
         return;
     }
     sInReflow = YES;
-    CGFloat wantedY = barHeight + sExpandHeight;
+    // expand 被关掉时也走这里，把键区推回原位，不留半截空隙。
+    CGFloat wantedY = barHeight + (sExpandHeight > 0.5 ? sExpandHeight : 0.0);
     CGRect frame = panel.frame;
     if (fabs(frame.origin.y - wantedY) > 0.5) {
         frame.origin.y = wantedY;
         panel.frame = frame;
     }
     sInReflow = NO;
+}
+
+// 系统是否真的跟着变高，只能靠窗口高度反推：
+// 正常时窗口 = 输入视图 + 底部留白（这台机器是 81）。
+// 如果差值塌到 40 以下，说明键盘窗口没接受新高度，继续加高只会把键区顶出边界，
+// 这时立刻撤回加高并把键区推回原位，宁可没效果也不能把键盘弄坏。
+static BOOL sLoggedReject = NO;
+
+static void qingc_checkExpand(CGFloat inputHeight, CGFloat windowHeight) {
+    if (sExpandHeight <= 0.5 || windowHeight <= 0.0 || inputHeight <= 0.0) {
+        return;
+    }
+    CGFloat inset = windowHeight - inputHeight;
+    if (inset >= 40.0) {
+        return;
+    }
+    sExpandHeight = 0.0;
+    sBaseLocked = NO;
+    if (!sLoggedReject) {
+        sLoggedReject = YES;
+        qingc_logLine(kLogTag,
+            @"EXPAND REJECTED win=%.0f input=%.0f inset=%.0f, reverted to native height",
+            windowHeight, inputHeight, inset);
+    }
 }
 
 static void qingc_report(UIView *inputView) {
@@ -171,17 +198,19 @@ static void qingc_report(UIView *inputView) {
     }
     UIView *candidate = bar ? qingc_bestCandidate(bar) : qingc_bestCandidate(inputView);
 
-    if (sTargetInputView != inputView) {
+    if (!sTargetInputView) {
         sTargetInputView = inputView;
-        sLastWrittenHeight = 0.0;
     }
     CGFloat barHeight = bar ? CGRectGetHeight(bar.frame) : 0.0;
+    CGFloat inputHeight = CGRectGetHeight(inputView.bounds);
+    // 键盘宿主窗口的高度：系统是否接受「输入视图变高」全看这个值跟不跟。
+    CGFloat windowHeight = inputView.window ? CGRectGetHeight(inputView.window.frame) : 0.0;
+    qingc_checkExpand(inputHeight, windowHeight);
     qingc_reflow(panel, barHeight);
 
     CGFloat barY = bar ? CGRectGetMinY(bar.frame) : 0.0;
     CGFloat panelY = panel ? CGRectGetMinY(panel.frame) : 0.0;
     CGFloat panelHeight = panel ? CGRectGetHeight(panel.frame) : 0.0;
-    CGFloat inputHeight = CGRectGetHeight(inputView.bounds);
 
     BOOL candidateVisible = (candidate &&
                              !candidate.hidden &&
@@ -190,8 +219,8 @@ static void qingc_report(UIView *inputView) {
                              qingc_subtreeHasText(candidate, 4));
     CGFloat candidateHeight = candidate ? CGRectGetHeight(candidate.frame) : 0.0;
 
-    NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%.0f|%.0f|%.0f|%d|%.0f",
-                           barHeight, barY, panelY, panelHeight, inputHeight,
+    NSString *signature = [NSString stringWithFormat:@"%.0f|%.0f|%.0f|%.0f|%.0f|%.0f|%d|%.0f",
+                           barHeight, barY, panelY, panelHeight, inputHeight, windowHeight,
                            candidateVisible ? 1 : 0, candidateHeight];
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if ([signature isEqualToString:sLastSignature] && now - sLastWrite < 0.5) {
@@ -213,6 +242,7 @@ static void qingc_report(UIView *inputView) {
         @"panelY": @(panelY),
         @"panelHeight": @(panelHeight),
         @"inputHeight": @(inputHeight),
+        @"windowHeight": @(windowHeight),
         @"screenW": @(UIScreen.mainScreen.bounds.size.width),
         @"screenH": @(UIScreen.mainScreen.bounds.size.height),
         @"pid": @(getpid()),
@@ -225,9 +255,9 @@ static void qingc_report(UIView *inputView) {
     sInReport = NO;
 
     qingc_logLine(kLogTag,
-        @"KB bar=%.0f@%.0f cand=%d/%.0f panel=%.0f@%.0f input=%.0f screen=%.0fx%.0f",
+        @"KB bar=%.0f@%.0f cand=%d/%.0f panel=%.0f@%.0f input=%.0f win=%.0f screen=%.0fx%.0f",
         barHeight, barY, candidateVisible ? 1 : 0, candidateHeight,
-        panelHeight, panelY, inputHeight,
+        panelHeight, panelY, inputHeight, windowHeight,
         UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height);
 }
 
@@ -251,30 +281,27 @@ static void qingc_markInactive(void) {
 
 // UIInputView 已经由 UIKit 的头文件带进来了，这里不能再声明一遍。
 
-// 键盘高度唯一的合法入口：微信每次布局都会写 inputView 的 frame，
-// 在写入前把高度加 sExpandHeight，键盘就整体变高、顶边上移同样距离，
-// 屏幕上多出来的那条正好给鱿鱼栏。只对当前实例生效，不影响其它视图。
-//
-// 关键：必须能区分「微信给的原值」和「我们自己写出去的值」，
-// 否则微信读回放大后的高度再写一次，会被再放大一遍，逐帧累积到爆。
+// 键盘高度唯一的合法入口：微信每次布局都会写 inputView 的 frame。
+// 这里把输出固定成「原始高度 + sExpandHeight」，base 只锚定一次。
+// 上一版用「记住上次写出去的值」来判断是否已被放大，结果在多个输入视图
+// 对象之间来回切换时反复重置，累加成 +100（照抄成 380）。
 %hook UIInputView
 
 - (void)setFrame:(CGRect)frame {
-    if (sExpandHeight > 0.5 && (UIView *)self == sTargetInputView) {
-        CGFloat height = frame.size.height;
-        if (height > 150.0 && height < 800.0) {
-            if (sLastWrittenHeight > 0.0 && fabs(height - sLastWrittenHeight) < 1.5) {
-                // 微信把我们写出去的值又写回来了：保持原样，不再叠加。
-                frame.size.height = sLastWrittenHeight;
-            } else {
-                CGFloat expanded = height + sExpandHeight;
-                if (expanded < 800.0) {
-                    frame.size.height = expanded;
-                    sLastWrittenHeight = expanded;
-                }
-            }
-        }
+    if (sExpandHeight <= 0.5 || (UIView *)self != sTargetInputView) {
+        %orig(frame);
+        return;
     }
+    CGFloat height = frame.size.height;
+    if (height < 150.0 || height > 800.0) {
+        %orig(frame);
+        return;
+    }
+    if (!sBaseLocked) {
+        sBaseHeight = height;
+        sBaseLocked = YES;
+    }
+    frame.size.height = sBaseHeight + sExpandHeight;
     %orig(frame);
 }
 
