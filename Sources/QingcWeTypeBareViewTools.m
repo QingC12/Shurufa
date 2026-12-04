@@ -190,17 +190,45 @@ static UIView *qingc_wetypebare_findView(UIView *root, const char *token, NSInte
     return nil;
 }
 
-// The candidate strip is named differently per keyboard mode (9-key pinyin vs
-// 26-key English vs suggestions), so several tokens are accepted.
-static UIView *qingc_wetypebare_findCandidateView(UIView *root) {
+// WeType keeps two candidate views under the bar: an empty placeholder at
+// (0,0,0,0) that stays hidden, and the real row. Picking the first match meant
+// always picking the placeholder, so the tweak concluded "no candidates", kept the
+// bar at zero height and clipped the real row away (device log: the placeholder
+// comes first in the subview order). Score by what is actually on screen instead
+// of by position in the tree.
+static CGFloat qingc_wetypebare_candidateScore(UIView *view) {
+    if (!view) {
+        return -10000.0;
+    }
+    CGRect frame = view.frame;
+    CGFloat score = frame.size.height * 4.0 + frame.size.width * 0.1;
+    if (view.hidden) {
+        score -= 500.0;
+    }
+    if (view.alpha <= 0.05) {
+        score -= 500.0;
+    }
+    return score;
+}
+
+static UIView *qingc_wetypebare_bestCandidate(UIView *root, NSInteger depth, UIView *best) {
+    if (!root || depth < 0) {
+        return best;
+    }
     static const char *tokens[] = {"Candidate", "Suggestion", "Predict", "Assist", "InputTip"};
     for (unsigned int i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
-        UIView *view = qingc_wetypebare_findView(root, tokens[i], 4);
-        if (view) {
-            return view;
+        if (qingc_wetypebare_classHas(root, tokens[i])) {
+            if (!best ||
+                qingc_wetypebare_candidateScore(root) > qingc_wetypebare_candidateScore(best)) {
+                best = root;
+            }
+            break;
         }
     }
-    return nil;
+    for (UIView *subview in root.subviews) {
+        best = qingc_wetypebare_bestCandidate(subview, depth - 1, best);
+    }
+    return best;
 }
 
 #pragma mark - Structural fallback
@@ -412,15 +440,16 @@ static const char *qingc_wetypebare_foreignCopy(void) {
     return NULL;
 }
 
-// A layout is trustworthy only when the pieces agree: the key panel hangs right
-// under the bar, the input view is exactly as tall as its content view, and the
-// container is not shorter than bar + panel. Anything else is an animation frame.
+// A layout is trustworthy only when the container agrees with itself: the input
+// view is exactly as tall as its content view, and the container is not shorter
+// than bar + panel. The key panel's own y is deliberately NOT part of this test:
+// after the bar collapses, WeType moves the bar for a candidate row without
+// moving the panel (the panel y is ours to write), and requiring the two to match
+// deadlocked the tweak — the device log showed one apply at open and then nothing
+// for the whole typing session, i.e. candidates never came back.
 static BOOL qingc_wetypebare_geometrySettled(CGFloat barHeight, CGFloat panelY,
                                              CGFloat panelHeight, CGFloat mainHeight,
                                              CGFloat inputHeight) {
-    if (fabs(panelY - barHeight) > 2.0) {
-        return NO;
-    }
     if (fabs(inputHeight - mainHeight) > 2.0) {
         return NO;
     }
@@ -429,6 +458,8 @@ static BOOL qingc_wetypebare_geometrySettled(CGFloat barHeight, CGFloat panelY,
     }
     return YES;
 }
+
+static NSString *sLastGateSkip = nil;
 
 // Some third-party keyboards add their shortcut bar in a second window of this
 // process (it is absent from the hosted window's tree). Probe once, log every
@@ -606,9 +637,9 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     }
 
     // 3. What does the bar still have to show? Candidate words, if any.
-    UIView *candidateView = qingc_wetypebare_findView(topBar, "Candidate", 3);
+    UIView *candidateView = qingc_wetypebare_bestCandidate(topBar, 4, nil);
     if (!candidateView) {
-        candidateView = qingc_wetypebare_findCandidateView(mainView);
+        candidateView = qingc_wetypebare_bestCandidate(mainView, 5, nil);
     }
 
     CGFloat textBarHeight = 0.0;
@@ -687,8 +718,20 @@ CGFloat qingc_wetypebare_applyToInputView(UIView *inputView) {
     //    Icon hiding above already ran, so an unsettled frame still shows an empty
     //    strip instead of the icon row.
     if (!settled || !confirmed) {
+        // A silent skip here is how the candidate row stayed hidden for a whole
+        // session once; every distinct refusal is on record now.
+        NSString *skip = [NSString stringWithFormat:@"GATE skip settled=%d confirmed=%d "
+            @"bar=%.0f y=%.0f panel=%.0f main=%.0f input=%.0f cand=%d/%.0f",
+            settled ? 1 : 0, confirmed ? 1 : 0,
+            barHeight, panelY, panelHeight, mainHeight, inputHeight,
+            candidateVisible ? 1 : 0, candidateHeight];
+        if (![skip isEqualToString:sLastGateSkip]) {
+            sLastGateSkip = [skip copy];
+            qingc_wetypebare_writeLog(skip);
+        }
         return 0.0;
     }
+    sLastGateSkip = nil;
     topBar.clipsToBounds = (targetBar <= 0.5);
     if (!unrecognisedRow) {
         qingc_wetypebare_setHeight(topBar, targetBar);

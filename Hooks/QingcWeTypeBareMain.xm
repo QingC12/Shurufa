@@ -22,6 +22,9 @@
 @interface WBTopBar : UIView
 @end
 
+@interface WBCandidateView : UIView
+@end
+
 static BOOL qingc_wetypebare_enabled(void) {
     return [[QingcWeTypeBareConfig qingc_wetypebare_shared] qingc_wetypebare_isEnabled];
 }
@@ -131,11 +134,32 @@ static UIView *qingc_wetypebare_inputViewAncestor(UIView *view) {
 
 %end
 
+// The candidate row is refreshed on its own: typing updates WBCandidateView
+// frames without laying out the container or the bar. Without this hook the
+// tweak never sees the moment a candidate row appears (device log: zero applies
+// during a whole typing session, so the row stayed collapsed and clipped).
+%hook WBCandidateView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!qingc_wetypebare_enabled() || sInApply) {
+        return;
+    }
+    UIView *inputView = qingc_wetypebare_inputViewAncestor(self);
+    if (!inputView || inputView.bounds.size.height < 120.0) {
+        return;
+    }
+    sInApply = YES;
+    qingc_wetypebare_applyToInputView(inputView);
+    sInApply = NO;
+}
+
+%end
+
 // Safety net: if Tencent overrides the lifecycle methods without calling super,
 // the hooks above never fire. Catch the moment any keyboard subview is attached
 // to its window and reflow from the enclosing input view.
 %hook UIView
-
 - (void)didMoveToWindow {
     %orig;
     if (!qingc_wetypebare_enabled() || !self.window) {
